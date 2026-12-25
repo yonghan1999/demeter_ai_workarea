@@ -310,13 +310,23 @@ async fn all_console_routes_and_tenant_access() {
         admin.run(&format!("{target}/{off}"), off, "", 303).await;
         send(app.get(&t, "/users/me"), 401).await;
         send(app.get(&b, "/users/me"), 200).await;
+        for _ in 0..2 {
+            send(app.post(&t, "/auth/logout", "end", &json!({})), 200).await;
+        }
         admin.run(&format!("{target}/{on}"), on, "", 303).await;
+        send(app.get(&t, "/users/me"), 401).await;
+        send(app.post(&t, "/bills", "must-not-create", &bill()), 401).await;
+        send(app.get(&b, "/users/me"), 200).await;
         let t = app.token("console-a").await;
         admin
             .run(&format!("{target}/revoke-sessions"), kind, "", 303)
             .await;
         send(app.get(&t, "/users/me"), 401).await;
     }
+    let events: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM audit_events WHERE tenant_id=$1 AND user_id=$2 AND action='AUTH_LOGOUT'",
+    ).bind(tenant).bind(uid).fetch_one(&app.db).await.unwrap();
+    assert_eq!(events, 2);
     admin.run("/logout", "exit", "", 303).await;
     assert_eq!(admin.get("/bills").send().await.unwrap().status(), 303);
     admin.run(&restore, "after-logout", "", 403).await;

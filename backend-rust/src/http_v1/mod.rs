@@ -183,10 +183,7 @@ async fn prepare(app: &App, mut req: Request, id: &str, upload: bool) -> Result<
         if req.headers().get_all("authorization").iter().count() > 1 {
             return Err(Error::Unauthorized("Authentication is required"));
         }
-        let token = input::header(req.headers(), "authorization")
-            .and_then(|s| s.strip_prefix("Bearer "))
-            .unwrap_or("")
-            .trim();
+        let token = bearer(&req);
         let actor = BusinessChainExecutor::start(())
             .run(async |()| {
                 identity::authenticate(&app.pool, app.exchange.app_id(), token, id).await
@@ -254,8 +251,19 @@ async fn login(
     .map(Json)
 }
 
-async fn logout(State(app): State<App>, actor: Option<Extension<Actor>>) -> Result<Json<Value>> {
-    identity::logout(&app.pool, actor.map(|a| a.0)).await?;
+fn bearer(req: &Request) -> &str {
+    input::header(req.headers(), "authorization")
+        .and_then(|s| s.strip_prefix("Bearer "))
+        .unwrap_or("")
+        .trim()
+}
+
+async fn logout(
+    State(app): State<App>,
+    Extension(trace): Extension<Trace>,
+    req: Request,
+) -> Result<Json<Value>> {
+    identity::logout(&app.pool, app.exchange.app_id(), bearer(&req), trace.0).await?;
     Ok(Json(json!({"ok":true})))
 }
 

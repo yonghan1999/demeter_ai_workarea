@@ -232,29 +232,38 @@ pub async fn authenticate(
     }))
 }
 
-pub async fn logout(pool: &PgPool, actor: Option<Actor>) -> Result<()> {
-    // Java permits a second logout with a revoked bearer.
-    let Some(actor) = actor else {
-        return Ok(());
-    };
+pub async fn logout(pool: &PgPool, app_id: &str, token: &str, request_id: String) -> Result<()> {
+    // A suspended account cannot authenticate, but must still be able to revoke
+    // its own session. Only the transaction that revoked it writes the audit.
     let mut tx = db::write(pool).await?;
-    BusinessChainExecutor::start(actor)
-        .run(async |actor| {
-            let result = sqlx::query(
-                "UPDATE sessions SET revoked_at=statement_timestamp()
-                WHERE tenant_id=$1 AND user_id=$2 AND id=$3 AND revoked_at IS NULL",
+    BusinessChainExecutor::start(Sha256::digest(token))
+        .run(async |digest| {
+            let owner: Option<(i64, i64, String, String)> = sqlx::query_as(
+                "UPDATE sessions s SET revoked_at=clock_timestamp() FROM accounts a
+                 WHERE (s.tenant_id,s.user_id)=(a.tenant_id,a.id)
+                   AND a.app_id=$1 AND s.token_digest=$2 AND s.revoked_at IS NULL
+                   AND s.expires_at>clock_timestamp()
+                 RETURNING s.id,a.id,a.tenant_id,a.display_name",
             )
-            .bind(&actor.user.tenant_id)
-            .bind(actor.user.id)
-            .bind(actor.session_id)
-            .execute(&mut *tx)
+            .bind(app_id)
+            .bind(digest.as_slice())
+            .fetch_optional(&mut *tx)
             .await?;
-            Ok((actor, result.rows_affected()))
+            Ok(owner)
         })
         .await?
-        .run(async |(actor, changed)| {
-            if changed == 1 {
-                db::audit(&mut tx, &actor, "AUTH_LOGOUT", actor.user.id, json!({})).await?;
+        .run(async |owner| {
+            if let Some((session_id, id, tenant_id, display_name)) = owner {
+                let actor = Actor {
+                    session_id,
+                    request_id,
+                    user: User {
+                        id,
+                        tenant_id,
+                        display_name,
+                    },
+                };
+                db::audit(&mut tx, &actor, "AUTH_LOGOUT", id, json!({})).await?;
             }
             Ok(())
         })
