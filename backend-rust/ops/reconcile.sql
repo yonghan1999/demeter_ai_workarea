@@ -12,7 +12,23 @@ SELECT p.tenant_id,p.bill_id,count(*) AS receipts,count(r.payment_id) AS reversa
        coalesce(sum(p.amount_cents) FILTER(WHERE r.payment_id IS NOT NULL),0) AS reversed_cents
 FROM payments p LEFT JOIN reversals r ON (p.tenant_id,p.bill_id,p.id)=(r.tenant_id,r.bill_id,r.payment_id)
 GROUP BY 1,2 ORDER BY 1,2;
--- These two anomaly queries must return zero rows.
+-- All anomaly queries below (through the sequence check) must return zero rows.
+SELECT tenant_id,id FROM bills WHERE due_date<transport_date;
+SELECT p.tenant_id,p.bill_id,p.id FROM payments p LEFT JOIN commands c
+    ON (c.tenant_id,c.bill_id,c.recorded_payment_id,c.command_key)=(p.tenant_id,p.bill_id,p.id,p.source_key)
+    WHERE c.payment_id IS NULL;
+WITH links AS (
+    SELECT tenant_id,bill_id,payment_id,false AS system_actor FROM commands WHERE operation='PAYMENT_REVERSED'
+    UNION ALL
+    SELECT p.tenant_id,p.bill_id,c.reversed_payment_id,true
+    FROM admin_commands c LEFT JOIN payments p ON p.id=c.reversed_payment_id
+    WHERE c.operation='ADMIN_PAYMENT_REVERSED'
+)
+SELECT coalesce(r.tenant_id,l.tenant_id),coalesce(r.payment_id,l.payment_id)
+FROM reversals r FULL JOIN links l USING(tenant_id,bill_id,payment_id)
+GROUP BY r.tenant_id,l.tenant_id,r.payment_id,l.payment_id,r.created_by
+HAVING r.payment_id IS NULL OR count(l.payment_id)<>1
+    OR bool_or(l.system_actor IS DISTINCT FROM (r.created_by IS NULL));
 SELECT tenant_id,id FROM bill_balances
 WHERE paid_cents<0 OR outstanding_cents<0 OR amount_cents<>paid_cents+outstanding_cents;
 SELECT t.tenant_id FROM tenants t LEFT JOIN bill_sequences s USING(tenant_id)

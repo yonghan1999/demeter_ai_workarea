@@ -196,7 +196,7 @@ async fn grants_schema_and_http_boundaries() {
     .fetch_one(&app.db)
     .await
     .unwrap();
-    assert_eq!(version, "4");
+    assert_eq!(version, "5");
     for sql in [
         "CREATE TABLE demeter.forbidden (n int)",
         "SELECT * FROM flyway_schema_history",

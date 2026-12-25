@@ -14,7 +14,8 @@ const BILL: &str = "SELECT b.*,
      )) AS paid
     FROM bills b WHERE b.deleted_at IS NULL AND b.tenant_id=";
 
-const PAYMENT: &str = "SELECT p.*,r.reversed_at,r.reason FROM payments p
+const PAYMENT: &str = "SELECT p.id,p.bill_id,p.amount_cents,p.method,p.paid_at,p.reference_no,
+    p.note,p.created_at,r.reversed_at,r.reason FROM payments p
     LEFT JOIN reversals r ON (r.tenant_id,r.bill_id,r.payment_id)=(p.tenant_id,p.bill_id,p.id)
     WHERE p.tenant_id=$1 AND p.bill_id=$2";
 

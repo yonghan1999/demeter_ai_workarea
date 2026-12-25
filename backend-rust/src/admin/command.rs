@@ -123,8 +123,21 @@ impl<'a> Command<'a> {
         let payload =
             serde_json::to_vec(&(&self.change, self.reason, scope)).map_err(|_| Error::Internal)?;
         let hash = Sha256::digest(payload);
-        let n=sqlx::query("INSERT INTO admin_commands(operation,command_key,fingerprint) VALUES($1,$2,$3) ON CONFLICT DO NOTHING")
-            .bind(self.action).bind(self.key).bind(hash.as_slice()).execute(&mut *conn).await?.rows_affected();
+        let payment = match self.change {
+            Change::Reverse(_, id) => Some(id),
+            _ => None,
+        };
+        let n = sqlx::query(
+            "INSERT INTO admin_commands(operation,command_key,fingerprint,reversed_payment_id)
+             VALUES($1,$2,$3,$4) ON CONFLICT (operation,command_key) DO NOTHING",
+        )
+        .bind(self.action)
+        .bind(self.key)
+        .bind(hash.as_slice())
+        .bind(payment)
+        .execute(&mut *conn)
+        .await?
+        .rows_affected();
         if n == 1 {
             return Ok(true);
         }

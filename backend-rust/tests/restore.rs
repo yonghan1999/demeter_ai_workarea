@@ -33,12 +33,15 @@ async fn cold_copy_with_volume() {
             INSERT INTO bill_sequences VALUES('demo',153);
             INSERT INTO bills(id,tenant_id,code,shipper,transport_date,origin,destination,amount_cents,created_by,updated_by,version)
                 VALUES(42,'demo','TR-20250101-153','合成','2025-01-01','甲','乙',10000,21,21,3);
-            INSERT INTO payments(id,tenant_id,bill_id,amount_cents,method,paid_at,created_by)
-                VALUES(31,'demo',42,3001,'cash',now(),21),(32,'demo',42,4000,'other',now(),21);
+            INSERT INTO payments(id,tenant_id,bill_id,amount_cents,method,paid_at,created_by,source_key)
+                VALUES(31,'demo',42,3001,'cash',now(),21,'p1'),(32,'demo',42,4000,'other',now(),21,'p2');
             INSERT INTO reversals VALUES('demo',42,32,'冲正',21,now());
             INSERT INTO audit_events(tenant_id,user_id,action,resource_id,request_id,details) VALUES('demo',21,'PAYMENT_REVERSED',32,'synthetic','{}');
             INSERT INTO commands(tenant_id,operation,command_key,fingerprint,bill_id,payment_id)
-                VALUES('demo','PAYMENT_RECORDED','synthetic',sha256('fixture'::bytea),42,31);
+                VALUES('demo','BILL_CREATED','create',sha256('create'::bytea),42,NULL),
+                      ('demo','PAYMENT_RECORDED','p1',sha256('first'::bytea),42,31),
+                      ('demo','PAYMENT_RECORDED','p2',sha256('second'::bytea),42,32),
+                      ('demo','PAYMENT_REVERSED','r2',sha256('reverse'::bytea),42,32);
             SELECT setval(pg_get_serial_sequence('accounts','id'),21,true);
             SELECT setval(pg_get_serial_sequence('payments','id'),32,true);
             SELECT setval(pg_get_serial_sequence('bills','id'),42,true);").execute(&mut *tx).await.unwrap();
@@ -58,7 +61,7 @@ async fn cold_copy_with_volume() {
     let ledger:(i64,i64,i64,i64,i64,i64,i64,i64)=sqlx::query_as("SELECT amount_cents,paid_cents,outstanding_cents,version,
         (SELECT count(*) FROM payments),(SELECT count(*) FROM reversals),(SELECT count(*) FROM commands),
         (SELECT count(*) FROM audit_events) FROM bill_balances WHERE tenant_id='demo' AND id=42").fetch_one(&db).await.unwrap();
-    assert_eq!(ledger, (10000, 3001, 6999, 3, 2, 1, 1, 1));
+    assert_eq!(ledger, (10000, 3001, 6999, 3, 2, 1, 4, 1));
     let identity: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT FROM accounts JOIN sessions ON user_id=accounts.id
         WHERE user_id=21 AND accounts.tenant_id='demo' AND revoked_at IS NOT NULL)
@@ -75,5 +78,22 @@ async fn cold_copy_with_volume() {
     println!(
         "verified cents total=10000 received=3001 due=6999, reversed=4000, audit, replay, session, OCR order and volume"
     );
+    let lines: Vec<String> = sqlx::query_scalar(include_str!("../ops/target-ledger.sql"))
+        .fetch_all(&db)
+        .await
+        .unwrap();
+    let mut compare = std::process::Command::new("python3")
+        .arg("tests/cutover.py")
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    use std::io::Write;
+    compare
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(lines.join("\n").as_bytes())
+        .unwrap();
+    assert!(compare.wait().unwrap().success());
     db.close().await;
 }

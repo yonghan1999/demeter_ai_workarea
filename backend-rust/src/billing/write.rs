@@ -218,8 +218,8 @@ impl Request<'_> {
             Command::Pay { bill, receipt } => {
                 let id = sqlx::query_scalar(
                     "INSERT INTO payments
-                    (tenant_id,bill_id,amount_cents,method,paid_at,reference_no,note,created_by)
-                    VALUES ($1,$2,$3,$4,COALESCE($5,statement_timestamp()),$6,$7,$8) RETURNING id",
+                    (tenant_id,bill_id,amount_cents,method,paid_at,reference_no,note,created_by,source_key)
+                    VALUES ($1,$2,$3,$4,COALESCE($5,statement_timestamp()),$6,$7,$8,$9) RETURNING id",
                 )
                 .bind(self.tenant())
                 .bind(bill)
@@ -229,6 +229,7 @@ impl Request<'_> {
                 .bind(&receipt.reference_no)
                 .bind(&receipt.note)
                 .bind(user)
+                .bind(self.key)
                 .fetch_one(&mut *conn)
                 .await?;
                 (*bill, Some(id))

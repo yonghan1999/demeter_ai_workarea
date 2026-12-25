@@ -427,14 +427,12 @@ async fn maintenance_mutex_retention_and_reconciliation_alerts() {
     send(app.post(&old, "/auth/logout", "bye", &json!({})), 200).await;
     sqlx::query("UPDATE sessions SET revoked_at=now()-interval '8 days' WHERE tenant_id=$1 AND revoked_at IS NOT NULL").bind(tenant).execute(&app.db).await.unwrap();
     // A migrator-only fixture simulates an inconsistent manual import.
-    sqlx::query(
-        "INSERT INTO payments(tenant_id,bill_id,amount_cents,method,paid_at,created_by)
-        SELECT tenant_id,id,amount_cents+1,'cash',now(),created_by FROM bills WHERE id=$1",
-    )
-    .bind(id)
-    .execute(&app.db)
-    .await
-    .unwrap();
+    send(app.payment(&token, id, "before-corruption", "100"), 201).await;
+    sqlx::query("UPDATE bills SET amount_cents=amount_cents-1 WHERE id=$1")
+        .bind(id)
+        .execute(&app.db)
+        .await
+        .unwrap();
     let mut held = app.db.begin().await.unwrap();
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('cleanup',73))")
         .execute(&mut *held)
@@ -510,5 +508,57 @@ async fn maintenance_mutex_retention_and_reconciliation_alerts() {
             .fetch_all(&db)
             .await
             .is_err()
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires scripts/sandbox.sh test"]
+async fn imported_receipt_requires_the_original_command_on_commit() {
+    let app = Server::new().await;
+    let token = app.token("cutover").await;
+    let id = app.create(&token, "new").await;
+    let saved = send(app.payment(&token, id, "original", "30"), 201).await;
+    for sql in [
+        "DELETE FROM commands WHERE operation='PAYMENT_RECORDED' AND bill_id=$1",
+        "UPDATE commands SET command_key='wrong' WHERE operation='PAYMENT_RECORDED' AND bill_id=$1",
+    ] {
+        let mut tx = app.db.begin().await.unwrap();
+        assert_eq!(
+            sqlx::query(sql)
+                .bind(id)
+                .execute(&mut *tx)
+                .await
+                .unwrap()
+                .rows_affected(),
+            1
+        );
+        let err = tx.commit().await.unwrap_err();
+        assert_eq!(
+            err.as_database_error().unwrap().constraint(),
+            Some("receipt_command")
+        );
+        let retry = send(app.payment(&token, id, "original", "30.00"), 201).await;
+        assert_eq!(retry, saved);
+        totals(&app, &token, id, 3000).await;
+    }
+    let err = sqlx::query("UPDATE bills SET due_date=transport_date-1 WHERE id=$1")
+        .bind(id)
+        .execute(&app.db)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        err.as_database_error().unwrap().constraint(),
+        Some("valid_due_date")
+    );
+    let admin = PgPool::connect_with(options("DEMETER_TEST_ADMIN", "sandbox_admin"))
+        .await
+        .unwrap();
+    let err = sqlx::query("SELECT source_key FROM payments")
+        .execute(&admin)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        err.as_database_error().unwrap().code().as_deref(),
+        Some("42501")
     );
 }
