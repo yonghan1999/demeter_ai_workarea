@@ -48,18 +48,18 @@ pub(super) fn filters(q: &mut Params) -> Result<Filters> {
     if matches!((start,end),(Some(a),Some(b)) if a>b) {
         return Err(Error::rule("开始日期不能晚于结束日期"));
     }
-    let status = q
-        .remove("status")
-        .filter(|s| !s.is_empty())
-        .map(|s| {
-            let v = s.trim().to_ascii_lowercase();
-            if matches!(v.as_str(), "paid" | "unpaid" | "partially_paid") {
-                Ok(v)
-            } else {
-                Err(Error::conversion("status", &s))
-            }
-        })
-        .transpose()?;
+    // Java String.trim only strips characters through U+0020. In particular,
+    // an ideographic space must not silently turn into an unfiltered query.
+    let status = if let Some(raw) = q.remove("status") {
+        let value = raw.trim_matches(|c| c <= ' ').to_ascii_lowercase();
+        match value.as_str() {
+            "" => None,
+            "paid" | "unpaid" | "partially_paid" => Some(value),
+            _ => return Err(Error::conversion("status", &raw)),
+        }
+    } else {
+        None
+    };
     Ok(Filters {
         keyword: short(q, "keyword", 120, "list")?,
         code: short(q, "code", 64, "list")?,

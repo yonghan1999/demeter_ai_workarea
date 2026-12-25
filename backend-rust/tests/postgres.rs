@@ -839,7 +839,11 @@ async fn empty_status_is_omitted_but_invalid_status_is_rejected() {
     send(app.payment(&t, id, "pay", "100"), 201).await;
     let all = send(app.get(&t, "/bills"), 200).await;
     assert_eq!(all["totalElements"], 2);
-    assert_eq!(send(app.get(&t, "/bills?status="), 200).await, all);
+    for blank in ["", " ", "\t", "  "] {
+        let query = app.get(&t, "/bills").query(&[("status", blank)]);
+        assert_eq!(send(query, 200).await, all);
+    }
+    send(app.get(&t, "/bills").query(&[("status", "　")]), 400).await;
     let paid = send(app.get(&t, "/bills?status=PAID"), 200).await;
     assert_eq!(paid["totalElements"], 1);
     assert_eq!(paid["content"][0]["id"], id);

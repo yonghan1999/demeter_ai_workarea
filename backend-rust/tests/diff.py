@@ -382,6 +382,10 @@ def compare(java, rust, work):
     everything = check("status-empty", "GET", bills+"?status=", 200, actor="bob")
     unpaid = check("status-upper", "GET", bills+"?status=UNPAID", 200, actor="bob")
     assert everything == unpaid and everything["totalElements"] == 1
+    for label, blank in [("space", " "), ("tab", "\t"), ("spaces", "  ")]:
+        filtered = check("status-"+label, "GET", bills+"?"+urlencode({"status": blank}), 200, actor="bob")
+        assert filtered == everything
+    check("status-ideographic", "GET", bills+"?"+urlencode({"status": "　"}), 400, actor="bob")
     for field in ("keyword", "shipper"):
         matches = check("wide-"+field, "GET", bills+"?"+urlencode({field: "ａｂｃ"}), 200, actor="bob")
         assert matches == everything

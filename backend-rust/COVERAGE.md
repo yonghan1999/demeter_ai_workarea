@@ -20,7 +20,7 @@
 
 ## 筛选兼容性回归
 
-当前累计 150 项 Java/Rust 合成对照。新增 `wide-create`、`status-empty`、`status-upper`、`wide-keyword`、`wide-shipper`、`wide-shippers`、`wide-search` 和 `wide-wildcard`，保留非法状态的 400。PostgreSQL 测试在默认 `C` 沙箱验证全角大小写、起终点与标签、字面通配符、管理台筛选，以及空状态返回已收和未收账单。小程序服务用全角小写关键词、标签和状态筛选 101 单，另设两张不应命中的账单，核对跨页去重与总额 1010 元。
+当前累计 154 项 Java/Rust 合成对照。新增 `wide-create`、`status-empty`、`status-space`、`status-tab`、`status-spaces`、`status-ideographic`、`status-upper`、`wide-keyword`、`wide-shipper`、`wide-shippers`、`wide-search` 和 `wide-wildcard`，保留非法状态的 400。PostgreSQL 测试在默认 `C` 沙箱验证全角大小写、起终点与标签、字面通配符、管理台筛选，以及空状态返回已收和未收账单。小程序服务用全角小写关键词、标签和状态筛选 101 单，另设两张不应命中的账单，核对跨页去重与总额 1010 元。
 
 ## 2B
 
