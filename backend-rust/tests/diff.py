@@ -376,6 +376,19 @@ def compare(java, rust, work):
     check("restore-retry", "POST", one+"/restore", 200, reason, key="restore")
     check("restore-active", "POST", one+"/restore", 409, reason, key="restore2")
     check("after-restore", "GET", bills, 200)
+    # Bob has his own request quota and no other bills. Keep the rate limits enabled.
+    check("wide-create", "POST", bills, 201, dict(create, shipper="ＡＢＣ运输公司"),
+          actor="bob", key="wide", save="wide")
+    everything = check("status-empty", "GET", bills+"?status=", 200, actor="bob")
+    unpaid = check("status-upper", "GET", bills+"?status=UNPAID", 200, actor="bob")
+    assert everything == unpaid and everything["totalElements"] == 1
+    for field in ("keyword", "shipper"):
+        matches = check("wide-"+field, "GET", bills+"?"+urlencode({field: "ａｂｃ"}), 200, actor="bob")
+        assert matches == everything
+    wide = "?" + urlencode(dict(keyword="ａｂｃ"))
+    check("wide-shippers", "GET", bills+"/shipper-suggestions"+wide, 200, actor="bob")
+    check("wide-search", "GET", search+wide, 200, actor="bob")
+    check("wide-wildcard", "GET", search+"?keyword=%25", 200, actor="bob")
     check("uploader", "POST", login, 200, {"code":"uploader"}, None, save="u3")
     tasks = "/ocr/tasks"
     task = tasks+"/{t1}"

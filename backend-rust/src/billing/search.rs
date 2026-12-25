@@ -72,10 +72,18 @@ async fn names(
     keyword: &str,
     limit: i64,
 ) -> Result<Vec<(String, i64)>> {
-    Ok(sqlx::query_as("SELECT shipper,count(*) FROM bills
-        WHERE tenant_id=$1 AND deleted_at IS NULL AND lower(shipper) LIKE '%'||lower($2)||'%' ESCAPE ''
-        GROUP BY shipper ORDER BY shipper COLLATE \"C\" LIMIT $3")
-        .bind(tenant).bind(keyword).bind(limit).fetch_all(conn).await?)
+    // Unlike bill filters, the legacy suggestion endpoints accept LIKE wildcards.
+    Ok(sqlx::query_as(
+        r#"SELECT shipper,count(*) FROM bills
+        WHERE tenant_id=$1 AND deleted_at IS NULL AND
+            shipper COLLATE pg_catalog."und-x-icu" ILIKE '%'||$2||'%' ESCAPE ''
+        GROUP BY shipper ORDER BY shipper COLLATE "C" LIMIT $3"#,
+    )
+    .bind(tenant)
+    .bind(keyword)
+    .bind(limit)
+    .fetch_all(conn)
+    .await?)
 }
 
 pub async fn shippers(
@@ -123,12 +131,12 @@ pub async fn suggestions(
             let remaining = limit - list.len() as i64;
             if remaining > 0 {
                 let routes: Vec<String> = sqlx::query_scalar(
-                    "SELECT DISTINCT (origin||' → '||destination) COLLATE \"C\" AS route
+                    r#"SELECT DISTINCT (origin||' → '||destination) COLLATE "C" AS route
                     FROM bills WHERE tenant_id=$1 AND deleted_at IS NULL AND (
-                        lower(origin) LIKE '%'||lower($2)||'%' ESCAPE '' OR
-                        lower(destination) LIKE '%'||lower($2)||'%' ESCAPE '' OR
-                        lower(shipper) LIKE '%'||lower($2)||'%' ESCAPE '')
-                    ORDER BY route LIMIT $3",
+                        origin COLLATE pg_catalog."und-x-icu" ILIKE '%'||$2||'%' ESCAPE '' OR
+                        destination COLLATE pg_catalog."und-x-icu" ILIKE '%'||$2||'%' ESCAPE '' OR
+                        shipper COLLATE pg_catalog."und-x-icu" ILIKE '%'||$2||'%' ESCAPE '')
+                    ORDER BY route LIMIT $3"#,
                 )
                 .bind(tenant)
                 .bind(&keyword)

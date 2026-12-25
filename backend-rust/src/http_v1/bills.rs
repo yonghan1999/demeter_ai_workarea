@@ -50,6 +50,7 @@ pub(super) fn filters(q: &mut Params) -> Result<Filters> {
     }
     let status = q
         .remove("status")
+        .filter(|s| !s.is_empty())
         .map(|s| {
             let v = s.trim().to_ascii_lowercase();
             if matches!(v.as_str(), "paid" | "unpaid" | "partially_paid") {

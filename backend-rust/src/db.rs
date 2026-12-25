@@ -65,6 +65,16 @@ pub async fn ready(pool: &PgPool, kind: Kind) -> Result<()> {
     if !safe {
         return Err(Error::Internal);
     }
+    if matches!(kind, Kind::Api | Kind::Admin) {
+        let unicode: bool = sqlx::query_scalar(
+            r#"SELECT lower('ＡＢＣ' COLLATE pg_catalog."und-x-icu") = 'ａｂｃ'"#,
+        )
+        .fetch_one(pool)
+        .await?;
+        if !unicode {
+            return Err(Error::Internal);
+        }
+    }
     let check = match kind {
         Kind::Admin => {
             "SELECT has_table_privilege('admin_sessions','SELECT,INSERT')
@@ -114,6 +124,21 @@ pub async fn ready(pool: &PgPool, kind: Kind) -> Result<()> {
     };
     let safe: bool = sqlx::query_scalar(check).fetch_one(pool).await?;
     safe.then_some(()).ok_or(Error::Internal)
+}
+
+/// Only pass column names from the static query definitions. Keep %, _ and
+/// backslash literal and use the same Unicode rules regardless of LC_CTYPE.
+pub fn push_literal_match<'a>(
+    query: &mut sqlx::QueryBuilder<'a, Postgres>,
+    column: &'static str,
+    value: &'a str,
+) {
+    query
+        .push("strpos(lower(")
+        .push(column)
+        .push(r#" COLLATE pg_catalog."und-x-icu"),lower("#)
+        .push_bind(value)
+        .push(r#" COLLATE pg_catalog."und-x-icu"))>0"#);
 }
 
 pub async fn write(pool: &PgPool) -> Result<Transaction<'static, Postgres>> {

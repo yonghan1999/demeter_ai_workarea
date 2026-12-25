@@ -89,17 +89,15 @@ impl Filters {
         if let Some(s) = &self.keyword {
             q.push(" AND EXISTS (SELECT FROM unnest(ARRAY[b.shipper,b.code,b.vehicle_cargo,b.origin,b.destination,
                 b.origin||' → '||b.destination,b.origin||'到'||b.destination]::text[] || b.tags) v
-                WHERE strpos(lower(v),lower(").push_bind(s).push("))>0)");
+                WHERE ");
+            db::push_literal_match(&mut q, "v", s);
+            q.push(")");
         }
-        if let Some(s) = &self.code {
-            q.push(" AND strpos(lower(b.code),lower(")
-                .push_bind(s)
-                .push("))>0");
-        }
-        if let Some(s) = &self.shipper {
-            q.push(" AND strpos(lower(b.shipper),lower(")
-                .push_bind(s)
-                .push("))>0");
+        for (field, value) in [("b.code", &self.code), ("b.shipper", &self.shipper)] {
+            if let Some(s) = value {
+                q.push(" AND ");
+                db::push_literal_match(&mut q, field, s);
+            }
         }
         if let Some(s) = &self.tag {
             q.push(" AND ").push_bind(s).push("=ANY(b.tags)");

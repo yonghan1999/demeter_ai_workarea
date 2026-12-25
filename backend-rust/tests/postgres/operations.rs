@@ -176,7 +176,7 @@ async fn all_console_routes_and_tenant_access() {
     let tenant = user["tenantId"].as_str().unwrap();
     let uid = user["id"].as_i64().unwrap();
     let mut data = bill();
-    data["shipper"] = json!("<script>demo</script>");
+    data["shipper"] = json!("<script>demo</script>ＡＢＣ");
     let x = send(app.post(&a, "/bills", "one", &data), 201).await["id"]
         .as_i64()
         .unwrap();
@@ -231,6 +231,12 @@ async fn all_console_routes_and_tenant_access() {
     );
     let html = scoped.page("/bills?status=UNPAID&keyword=demo").await;
     assert!(html.contains("demo") && !html.contains("<script>demo") && !html.contains("测试车队"));
+    assert!(
+        scoped
+            .page("/bills?keyword=ａｂｃ")
+            .await
+            .contains("ＡＢＣ")
+    );
     let task = send(upload(&app, &a, "failed", "internal-hint", false), 202).await;
     let ocr = task["id"].as_str().unwrap();
     sqlx::query("UPDATE ocr_tasks SET status='failed',completed_at=now() WHERE public_id=$1")

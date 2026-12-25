@@ -75,7 +75,7 @@ PY
 | GET | `/ocr/tasks/{id}` | UUID 详情，成功时包含 result.bills 有序数组 |
 | POST | `/ocr/tasks/{id}/retry` | 失败且原图未清理时可重试，同键返回任务当前状态 |
 
-- 页码 0–10000，每页 1–100。账单可按 date、createdAt、updatedAt、amount、shipper、code 升降序排列。流水按 paidAt 降序，两类列表用 id 降序打破平局。支持 keyword、code、shipper、status、tag、startDate、endDate 的交集。按运输日期含首尾，关键字含路线与标签，列表中 % 和 _ 按字面匹配。总数与分页共用筛选条件。
+- 页码 0–10000，每页 1–100。账单可按 date、createdAt、updatedAt、amount、shipper、code 升降序排列。流水按 paidAt 降序，两类列表用 id 降序打破平局。支持 keyword、code、shipper、status、tag、startDate、endDate 的交集。按运输日期含首尾，关键字含路线与标签，列表中 % 和 _ 按字面匹配。空的 `status=` 等同于省略，未知非空状态返回 400。建议接口沿用 Java 的 LIKE 通配符。总数与分页共用筛选条件。
 - 金额请求范围为 0.01–99999999.99 元，最多两位小数。Rust 以 `Money(i64)` 和 PostgreSQL bigint 保存分，直接解析十进制原文，HTTP 返回元的 JSON 数字。付款方式为 cash、bank_transfer、wechat、alipay、other。账单编号按 UTC+8 当日和租户序列生成。
 - 返回 `X-Request-Id`、`Cache-Control: no-store`、`Pragma: no-cache`。错误为 `application/problem+json`。实测旧服务的请求体校验、缺必填头、解析及部分协议错误使用 `about:blank`，请求 ID 在头中。业务与安全错误还提供 code 和 requestId。缺版本返回 428，过期版本或键冲突为 409 RESOURCE_CONFLICT，锁竞争为 409 CONCURRENT_OPERATION。后者应复用原命令重试。429 携带 Retry-After 秒数。
 - 非法或过期令牌访问受保护接口返回 401。小程序静默续期后须确认 id 和 tenantId 一致再重试。跨租户资源返回 404。不能直接设收款状态，也不能将金额调低到已收金额以下。
@@ -91,6 +91,10 @@ PY
 - 批量删除对 ID 去重后升序锁行，缺失或越权时整批回滚。软删保留建单键，删除后重试建单返回冲突，恢复后可重放。恢复重试返回原快照。写入在拿到锁后复核会话并持共享锁至提交。unicode-normalization 随程序静态编译，提供 NFKC 全半角标准化，无额外服务。
 
 ## 独立数据库与迁移
+
+账单筛选、建议和管理台检索显式使用 PostgreSQL 的 ICU 根排序规则 `pg_catalog."und-x-icu"` 做大小写转换。这样即使数据库默认使用 `C`，全角小写「ａｂｃ」也能匹配「ＡＢＣ」。列表保留字符宽度，托运人解析另做 NFKC 归一化。原有排序、标签精确匹配和幂等键不变。
+
+数据库需使用 UTF-8 并提供上述 ICU 规则。标准 PostgreSQL 16+ 的 ICU 构建通常已包含它。可先执行 `SELECT lower('ＡＢＣ' COLLATE pg_catalog."und-x-icu") = 'ａｂｃ';`，结果应为 true。API 和管理台在启动及就绪检查时验证此行为。若规则缺失，需选择带 ICU 支持的 PostgreSQL 发行版。无需修改数据库默认区域设置、迁移旧表或安装 Rust 侧依赖。
 
 以下为新库权限示例，数据库管理员只需在新的专用实例或数据库中准备一次。用安全的独立渠道为各 LOGIN 角色配置认证，禁止将口令写入脚本或 Git。默认的 public schema 必须存在，业务账号不能创建对象。迁移账号仅拥有 demeter schema。库名和各 LOGIN 名称可调整，授权组名和 schema 名称固定。
 
@@ -220,7 +224,7 @@ git diff --check
 - `scripts/sandbox.sh test` 使用真实 PostgreSQL 和实际 HTTP 进程。验证权限与就绪状态、身份绑定与会话、租户隔离、精度、版本、重放、冲正、限流和回滚。一个连接持锁并通过 pg_locks 观察两个独立请求都在等待，再释放锁。覆盖 100 元账单上两笔 70 元、同键 30 元、同键 30 与 30.01 元、跨账单撞键和并发冲正。故意让最终审计失败检查回滚，另有丢弃成功响应再重启进程的测试。
 - `scripts/sandbox.sh migration` 在新库执行迁移、校验、重复迁移，并确认改变临时副本的校验和会被拒绝。
 - `scripts/reference.sh` 从 Git HEAD 的 backend 导出临时构建目录，使用 JDK 17 和 Maven Wrapper 打包 Java 服务，未修改原目录。默认查找 Maven 本地仓库的 H2 2.3.232，非默认路径可设置 H2_JAR。缓存已齐时可传 `--offline`。已有同版本 Java 构建产物时可直接执行 `scripts/sandbox.sh diff`。Java 使用 test 配置、内存 H2 和测试换码，Rust 仍使用真实 PostgreSQL。两套实例仅监听回环地址。
-- `tests/diff.py` 逐请求比较 142 个合成场景。动态映射用户、租户、账单、流水和会话，校验时间关联、字段类型、空值省略、状态码、错误文案、Location、ETag、请求追踪和禁缓存。覆盖登录及续期、建单、分页、编辑、收款、冲正、跨租户、重放、退出和错误分支。H2 对照只说明 Java HTTP 行为，不能验证数据库锁。
-- 本次仓库与附件缺少 `docs/RUST_MONOLITH_MIGRATION.md`、`docs/samples/rust-api-baseline.json` 和 `docs/samples/rust-ledger-prototype.sql`。无法逐条核对设计文本、原型或回放原 1–52 步。已按需求中给出的第 25、26、29 步语义分别验证旧编辑快照、原创建的当前实体和原收款的当前实体。第 1–24、27–28、30–52 步的原始内容与适用性未知。142 项合成对照独立计数。
+- `tests/diff.py` 逐请求比较 150 个合成场景。动态映射用户、租户、账单、流水和会话，校验时间关联、字段类型、空值省略、状态码、错误文案、Location、ETag、请求追踪和禁缓存。覆盖登录及续期、建单、分页、编辑、收款、冲正、跨租户、重放、退出和错误分支。H2 对照只说明 Java HTTP 行为，不能验证数据库锁。
+- 本次仓库与附件缺少 `docs/RUST_MONOLITH_MIGRATION.md`、`docs/samples/rust-api-baseline.json` 和 `docs/samples/rust-ledger-prototype.sql`。无法逐条核对设计文本、原型或回放原 1–52 步。已按需求中给出的第 25、26、29 步语义分别验证旧编辑快照、原创建的当前实体和原收款的当前实体。第 1–24、27–28、30–52 步的原始内容与适用性未知。150 项合成对照独立计数。
 
 详见 [覆盖清单](COVERAGE.md)。对照脚本还需要 Node.js 22+，使用原小程序服务连接 Rust 回环实例测试草稿和筛选导出。管理与维护的覆盖项和差异也列在清单中。没有做真机、真实微信、生产网络或切换验证。

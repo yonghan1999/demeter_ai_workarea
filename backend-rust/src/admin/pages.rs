@@ -1,5 +1,8 @@
 use super::{App, Params, missing, param};
-use crate::error::{Error, Result};
+use crate::{
+    db,
+    error::{Error, Result},
+};
 use askama::Template;
 use serde_json::Value;
 use sqlx::{Postgres, QueryBuilder};
@@ -357,11 +360,11 @@ fn row(path: &str, v: Value, spec: &View, operate: bool) -> Row {
         bill: value(&v, "bill_id"),
     }
 }
-fn apply(q: &mut QueryBuilder<'_, Postgres>, filter: &Filter, users: bool) {
+fn apply<'a>(q: &mut QueryBuilder<'a, Postgres>, filter: &'a Filter, users: bool) {
     if filter.value.is_empty() {
         return;
     }
-    let v = filter.value.clone();
+    let v = &filter.value;
     let column = match filter.name {
         "tenantId" => "tenant_id",
         "billId" => "bill_id",
@@ -369,22 +372,21 @@ fn apply(q: &mut QueryBuilder<'_, Postgres>, filter: &Filter, users: bool) {
         "aggregateType" => "aggregate_type",
         "aggregateId" => "aggregate_id",
         "status" | "deletion" if v.eq_ignore_ascii_case("ALL") => return,
-        "keyword" if users => {
-            q.push(" AND (strpos(lower(keyword),lower(")
-                .push_bind(v.clone())
-                .push("))>0 OR lookup=sha256(convert_to(")
-                .push_bind(v)
-                .push(",'UTF8')))");
+        "keyword" => {
+            q.push(" AND (");
+            db::push_literal_match(q, "keyword", v);
+            if users {
+                q.push(" OR lookup=sha256(convert_to(")
+                    .push_bind(v)
+                    .push(",'UTF8'))");
+            }
+            q.push(")");
             return;
         }
-        "keyword" | "taskId" => {
-            q.push(if filter.name == "keyword" {
-                " AND strpos(lower(keyword),lower("
-            } else {
-                " AND strpos(lower(id),lower("
-            })
-            .push_bind(v)
-            .push("))>0");
+        "taskId" => {
+            q.push(" AND strpos(lower(id),lower(")
+                .push_bind(v)
+                .push("))>0");
             return;
         }
         name => name,
@@ -394,11 +396,8 @@ fn apply(q: &mut QueryBuilder<'_, Postgres>, filter: &Filter, users: bool) {
         column,
         "action" | "error_code" | "aggregate_type" | "aggregate_id"
     ) {
-        q.push(" AND strpos(lower(")
-            .push(column)
-            .push("),lower(")
-            .push_bind(v)
-            .push("))>0");
+        q.push(" AND ");
+        db::push_literal_match(q, column, v);
     } else {
         q.push(" AND ").push(column).push("::text=").push_bind(v);
     }

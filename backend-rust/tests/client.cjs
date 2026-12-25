@@ -50,7 +50,7 @@ async function main() {
   const login = await request({ url: '/auth/wechat/login', method: 'POST', data: { code: 'node' } });
   token = login.data.accessToken;
   memory.set('demeter:auth:user', login.data.user);
-  const payload = { shipper: '合成', from: '上海', to: '成都', amount: 10, date: '2025-12-31', tags: ['甲','甲'] };
+  const payload = { shipper: 'ＡＢＣ合成', from: '上海', to: '成都', amount: 10, date: '2025-12-31', tags: ['甲','甲'] };
   const first = await bills.createBill(payload);
   await bills.saveBillDraft(first.id, payload, first);
   const edited = await bills.updateBill(first.id, { vehicleCargo: '合成' }, first);
@@ -60,7 +60,8 @@ async function main() {
   await assert.rejects(bills.updateBill(first.id, draft.form, first), { code: 'RESOURCE_CONFLICT' });
   for (let i = 0; i < 100; ++i) await bills.createBill(payload);
   await bills.createBill({ ...payload, tags: ['乙'] });
-  const id = exporter.createSession({ mode: 'filtered', filters: { tag: '甲', status: 'unpaid' } });
+  await bills.createBill({ ...payload, shipper: '其他车队' });
+  const id = exporter.createSession({ mode: 'filtered', filters: { keyword: 'ａｂｃ', tag: '甲', status: 'unpaid' } });
   const report = await exporter.generate(id, {});
   assert.equal(report.totalCount, 101);
   assert.equal(report.summary.totalAmount, 1010);

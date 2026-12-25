@@ -783,6 +783,69 @@ async fn local_midnight_does_not_split_transport_date_or_multiply_tags() {
     assert_eq!(ids, exported);
 }
 
+#[tokio::test]
+#[ignore = "requires scripts/sandbox.sh test"]
+async fn unicode_search_matches_fields_and_routes_without_folding_width() {
+    let app = Server::new().await;
+    let token = app.token("unicode").await;
+    let mut data = bill();
+    data["shipper"] = json!("ＡＢＣ运输公司");
+    data["from"] = json!("Ａ站");
+    data["to"] = json!("Ｂ站");
+    data["tags"] = json!(["Ｘ班"]);
+    let saved = send(app.post(&token, "/bills", "wide", &data), 201).await;
+    app.create(&token, "unrelated").await;
+    for (field, term) in [
+        ("shipper", "ａｂｃ"),
+        ("keyword", "ａｂｃ"),
+        ("keyword", "ａ站到ｂ站"),
+        ("keyword", "ｘ班"),
+    ] {
+        let page = send(app.get(&token, "/bills").query(&[(field, term)]), 200).await;
+        assert_eq!(page["totalElements"], 1, "{field}={term}");
+        assert_eq!(page["content"][0]["id"], saved["id"]);
+    }
+    for word in ["abc", "%", "_"] {
+        let page = send(app.get(&token, "/bills").query(&[("keyword", word)]), 200).await;
+        assert_eq!(page["totalElements"], 0);
+    }
+    for (word, count) in [("ａｂｃ", 2), ("ａ站", 1), ("ｂ站", 1)] {
+        let rows = send(
+            app.get(&token, "/bills/search-suggestions")
+                .query(&[("keyword", word)]),
+            200,
+        )
+        .await;
+        let rows = rows.as_array().unwrap();
+        assert_eq!(rows.len(), count);
+        assert_eq!(rows.last().unwrap()["text"], "Ａ站 → Ｂ站");
+    }
+    let names = send(
+        app.get(&token, "/bills/shipper-suggestions")
+            .query(&[("keyword", "ａｂｃ")]),
+        200,
+    )
+    .await;
+    assert_eq!(names[0]["value"], saved["shipper"]);
+}
+
+#[tokio::test]
+#[ignore = "requires scripts/sandbox.sh test"]
+async fn empty_status_is_omitted_but_invalid_status_is_rejected() {
+    let app = Server::new().await;
+    let t = app.token("empty-status").await;
+    let id = app.create(&t, "first").await;
+    app.create(&t, "second").await;
+    send(app.payment(&t, id, "pay", "100"), 201).await;
+    let all = send(app.get(&t, "/bills"), 200).await;
+    assert_eq!(all["totalElements"], 2);
+    assert_eq!(send(app.get(&t, "/bills?status="), 200).await, all);
+    let paid = send(app.get(&t, "/bills?status=PAID"), 200).await;
+    assert_eq!(paid["totalElements"], 1);
+    assert_eq!(paid["content"][0]["id"], id);
+    send(app.get(&t, "/bills?status=unknown"), 400).await;
+}
+
 #[path = "postgres/ocr.rs"]
 mod ocr;
 
