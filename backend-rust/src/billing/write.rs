@@ -1,0 +1,317 @@
+use super::{Bill, Command, Fields, Payment, query};
+use crate::{
+    chain::BusinessChainExecutor,
+    db,
+    error::{Error, Result},
+    identity::Actor,
+};
+use chrono::{Duration, Utc};
+use serde_json::json;
+use sha2::{Digest, Sha256};
+use sqlx::{PgConnection, PgPool, types::Json};
+
+pub struct Outcome {
+    pub bill: Bill,
+    pub payment: Option<Payment>,
+}
+
+struct Request<'a> {
+    actor: &'a Actor,
+    key: &'a str,
+    command: &'a Command,
+    fingerprint: Vec<u8>,
+}
+
+pub async fn execute(pool: &PgPool, actor: &Actor, key: &str, command: Command) -> Result<Outcome> {
+    let request = BusinessChainExecutor::start(actor)
+        .handle(|actor| {
+            command.validate()?;
+            let canonical = serde_json::to_vec(&command).map_err(|_| Error::Internal)?;
+            Ok(Request {
+                actor,
+                key,
+                command: &command,
+                fingerprint: Sha256::digest(canonical).to_vec(),
+            })
+        })?
+        .into_inner();
+    let mut tx = db::write(pool).await?;
+    // A fast replay never consumes a sequence number. Recheck after locking.
+    if let Command::Create(_) = command
+        && let Some(result) = request.replay(&mut tx).await?
+    {
+        tx.commit().await?;
+        return Ok(result);
+    }
+    let replay = BusinessChainExecutor::start(())
+        .run(async |()| request.lock(&mut tx).await)
+        .await?
+        .run(async |()| request.replay(&mut tx).await)
+        .await?
+        .into_inner();
+    if let Some(result) = replay {
+        tx.commit().await?;
+        return Ok(result);
+    }
+
+    let saved = BusinessChainExecutor::start(())
+        .run(async |()| request.check_rules(&mut tx).await)
+        .await?
+        .run(async |()| request.persist(&mut tx).await)
+        .await?
+        .run(async |result| {
+            let inserted = request.record(&mut tx, &result).await?;
+            Ok((result, inserted))
+        })
+        .await?
+        .into_inner();
+    let (result, inserted) = saved;
+    if !inserted {
+        // A concurrent command on a different bill can win the tenant-wide key.
+        // Roll back *all* speculative changes before comparing the winner.
+        tx.rollback().await?;
+        let mut read = db::read(pool).await?;
+        let winner = request.replay(&mut read).await?.ok_or(Error::Contention)?;
+        read.commit().await?;
+        return Ok(winner);
+    }
+    let response = BusinessChainExecutor::start(result)
+        .run(async |result| {
+            request.audit(&mut tx, &result).await?;
+            Ok(result)
+        })
+        .await?;
+    tx.commit().await?;
+    response.finish(Ok)
+}
+
+impl Request<'_> {
+    fn tenant(&self) -> &str {
+        &self.actor.user.tenant_id
+    }
+
+    async fn lock(&self, conn: &mut PgConnection) -> Result<()> {
+        if let Some(id) = self.command.bill_id() {
+            sqlx::query("SELECT id FROM bills WHERE tenant_id=$1 AND id=$2 FOR UPDATE")
+                .bind(self.tenant())
+                .bind(id)
+                .fetch_optional(conn)
+                .await?
+                .ok_or_else(|| Error::bill(id))?;
+        } else {
+            sqlx::query("SELECT last_value FROM bill_sequences WHERE tenant_id=$1 FOR UPDATE")
+                .bind(self.tenant())
+                .fetch_one(conn)
+                .await?;
+        }
+        Ok(())
+    }
+
+    async fn replay(&self, conn: &mut PgConnection) -> Result<Option<Outcome>> {
+        #[derive(sqlx::FromRow)]
+        struct Replay {
+            fingerprint: Vec<u8>,
+            bill_id: i64,
+            payment_id: Option<i64>,
+            edit_response: Option<Json<Bill>>,
+        }
+        let row: Option<Replay> = sqlx::query_as(
+            "SELECT fingerprint,bill_id,payment_id,edit_response
+            FROM commands WHERE tenant_id=$1 AND operation=$2 AND command_key=$3",
+        )
+        .bind(self.tenant())
+        .bind(self.command.action())
+        .bind(self.key)
+        .fetch_optional(&mut *conn)
+        .await?;
+        let Some(previous) = row else {
+            return Ok(None);
+        };
+        if previous.fingerprint != self.fingerprint {
+            return Err(Error::Conflict(match self.command {
+                Command::Create(_) => {
+                    "The Idempotency-Key was already used for a different bill request"
+                }
+                Command::Reverse { payment, .. } if Some(*payment) == previous.payment_id => {
+                    "The payment has already been reversed"
+                }
+                _ => "The Idempotency-Key was already used for a different request",
+            }));
+        }
+        let bill = match previous.edit_response {
+            Some(Json(snapshot)) => snapshot,
+            None => query::bill(conn, self.tenant(), previous.bill_id).await?,
+        };
+        let payment = match previous.payment_id {
+            Some(id) => Some(query::payment(conn, self.tenant(), bill.id, id).await?),
+            None => None,
+        };
+        Ok(Some(Outcome { bill, payment }))
+    }
+
+    async fn check_rules(&self, conn: &mut PgConnection) -> Result<()> {
+        let Some(id) = self.command.bill_id() else {
+            return Ok(());
+        };
+        // A separate READ COMMITTED statement after FOR UPDATE sees the latest ledger.
+        let bill = query::bill(conn, self.tenant(), id).await?;
+        match self.command {
+            Command::Update {
+                version, fields, ..
+            } => {
+                if bill.version != *version {
+                    return Err(Error::Conflict(
+                        "The bill was changed by another request; reload and retry",
+                    ));
+                }
+                fields.check(Some(&bill))
+            }
+            Command::Pay { receipt, .. } => bill.amount_cents.accept(bill.paid, receipt.amount),
+            Command::Reverse { payment, .. } => {
+                let row = query::payment(conn, self.tenant(), id, *payment).await?;
+                if row.reversed_at.is_some() {
+                    return Err(Error::Conflict("The payment has already been reversed"));
+                }
+                bill.paid.remaining(row.amount_cents)?;
+                Ok(())
+            }
+            Command::Create(_) => unreachable!(),
+        }
+    }
+
+    async fn persist(&self, conn: &mut PgConnection) -> Result<Outcome> {
+        let user = self.actor.user.id;
+        let (bill_id, payment_id) = match self.command {
+            Command::Create(fields) => (self.save_bill(conn, None, fields).await?, None),
+            Command::Update { bill, fields, .. } => {
+                (self.save_bill(conn, Some(*bill), fields).await?, None)
+            }
+            Command::Pay { bill, receipt } => {
+                let id = sqlx::query_scalar(
+                    "INSERT INTO payments
+                    (tenant_id,bill_id,amount_cents,method,paid_at,reference_no,note,created_by)
+                    VALUES ($1,$2,$3,$4,COALESCE($5,statement_timestamp()),$6,$7,$8) RETURNING id",
+                )
+                .bind(self.tenant())
+                .bind(bill)
+                .bind(receipt.amount)
+                .bind(&receipt.method)
+                .bind(receipt.paid_at)
+                .bind(&receipt.reference_no)
+                .bind(&receipt.note)
+                .bind(user)
+                .fetch_one(&mut *conn)
+                .await?;
+                (*bill, Some(id))
+            }
+            Command::Reverse {
+                bill,
+                payment,
+                reason,
+            } => {
+                sqlx::query(
+                    "INSERT INTO reversals(tenant_id,bill_id,payment_id,reason,created_by)
+                    VALUES ($1,$2,$3,$4,$5)",
+                )
+                .bind(self.tenant())
+                .bind(bill)
+                .bind(payment)
+                .bind(reason)
+                .bind(user)
+                .execute(&mut *conn)
+                .await?;
+                (*bill, Some(*payment))
+            }
+        };
+        let payment = if let Some(id) = payment_id {
+            sqlx::query(
+                "UPDATE bills SET version=version+1,updated_at=statement_timestamp(),updated_by=$3
+                WHERE tenant_id=$1 AND id=$2",
+            )
+            .bind(self.tenant())
+            .bind(bill_id)
+            .bind(user)
+            .execute(&mut *conn)
+            .await?;
+            Some(query::payment(conn, self.tenant(), bill_id, id).await?)
+        } else {
+            None
+        };
+        let bill = query::bill(conn, self.tenant(), bill_id).await?;
+        Ok(Outcome { bill, payment })
+    }
+
+    async fn save_bill(
+        &self,
+        conn: &mut PgConnection,
+        id: Option<i64>,
+        fields: &Fields,
+    ) -> Result<i64> {
+        let sql = if id.is_some() {
+            "UPDATE bills SET shipper=$2,vehicle_cargo=$3,transport_date=$4,origin=$5,destination=$6,
+            amount_cents=$7,due_date=$8,tags=$9,updated_by=$10,updated_at=statement_timestamp(),version=version+1
+            WHERE tenant_id=$1 AND id=$11 RETURNING id"
+        } else {
+            "INSERT INTO bills(tenant_id,shipper,vehicle_cargo,transport_date,origin,destination,
+            amount_cents,due_date,tags,created_by,updated_by,code)
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$10,$11) RETURNING id"
+        };
+        let query = sqlx::query_scalar(sql)
+            .bind(self.tenant())
+            .bind(&fields.shipper)
+            .bind(&fields.vehicle_cargo)
+            .bind(fields.date)
+            .bind(&fields.from)
+            .bind(&fields.to)
+            .bind(fields.amount)
+            .bind(fields.due_date)
+            .bind(fields.tags.iter().cloned().collect::<Vec<_>>())
+            .bind(self.actor.user.id);
+        let query = if let Some(id) = id {
+            query.bind(id)
+        } else {
+            let n: i64 = sqlx::query_scalar(
+                "UPDATE bill_sequences SET last_value=last_value+1
+                WHERE tenant_id=$1 RETURNING last_value",
+            )
+            .bind(self.tenant())
+            .fetch_one(&mut *conn)
+            .await?;
+            let date = (Utc::now() + Duration::hours(8)).format("%Y%m%d");
+            query.bind(format!("TR-{date}-{n:03}"))
+        };
+        Ok(query.fetch_one(conn).await?)
+    }
+
+    async fn record(&self, conn: &mut PgConnection, result: &Outcome) -> Result<bool> {
+        let snapshot = matches!(self.command, Command::Update { .. }).then_some(Json(&result.bill));
+        let inserted = sqlx::query(
+            "INSERT INTO commands
+            (tenant_id,operation,command_key,fingerprint,bill_id,payment_id,edit_response)
+            VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT (tenant_id,operation,command_key) DO NOTHING",
+        )
+        .bind(self.tenant())
+        .bind(self.command.action())
+        .bind(self.key)
+        .bind(&self.fingerprint)
+        .bind(result.bill.id)
+        .bind(result.payment.as_ref().map(|p| p.id))
+        .bind(snapshot)
+        .execute(conn)
+        .await?;
+        Ok(inserted.rows_affected() == 1)
+    }
+
+    async fn audit(&self, conn: &mut PgConnection, result: &Outcome) -> Result<()> {
+        let bill = &result.bill;
+        let (id, details) = match &result.payment {
+            Some(p) => (
+                p.id,
+                json!({"billId":bill.id,"amount":p.amount_cents.number(),"method":p.method,
+                "version":bill.version}),
+            ),
+            None => (bill.id, json!({"code":bill.code,"version":bill.version})),
+        };
+        db::audit(conn, self.actor, self.command.action(), id, details).await
+    }
+}

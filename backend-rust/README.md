@@ -1,0 +1,155 @@
+# Demeter Rust 第一期
+
+一个 Cargo 包，业务进程为 `demeter`。仅依赖独立 PostgreSQL 和微信换码服务。仓库中的 Java 仅用于协议对照。此阶段不连接原 MySQL，不导入存量数据或旧会话，不切换入口。
+
+## 在本地跑通账务流程
+
+使用普通用户、稳定版 Rust（edition 2024，建议 1.88 或更新）、PostgreSQL 16+ 的 `initdb`、`postgres`、`pg_ctl`、带 PostgreSQL 驱动的 Flyway CLI 11、JDK 17 和 Python 3.10+。把这些命令放在 PATH 中。开发脚本每次启动新的本机 PostgreSQL 实例，用随机端口和临时账号，自动迁移、校验，退出后删除自己的临时目录。数据库目录在 `target/`，仅限合成数据。无需 Docker。
+
+从仓库根目录运行，8 GB 机器建议限制编译并行度。
+
+```sh
+cd backend-rust
+export CARGO_BUILD_JOBS=2 CARGO_PROFILE_DEV_DEBUG=0
+cargo build --locked
+scripts/sandbox.sh run
+```
+
+业务地址默认为 `127.0.0.1:3100`，管理地址为 `127.0.0.1:3101`。本地替身使用合成 code 作为身份标记，重复的 code 对应相同账号，`rejected` 模拟微信拒绝。另开终端运行以下命令，预期最后输出 `reversed 100.0`。示例只在内存保留临时令牌，重复执行会重放同一组操作。结束后在第一个终端按 Ctrl+C。
+
+```sh
+curl -fsS http://127.0.0.1:3101/health
+curl -fsS http://127.0.0.1:3101/ready
+python3 - <<'PY'
+import json
+from urllib.request import Request, urlopen
+
+headers = {"Content-Type": "application/json"}
+def call(path, data=None, key=None):
+    req = Request("http://127.0.0.1:3100/api/v1" + path,
+                  json.dumps(data).encode() if data is not None else None,
+                  headers=headers)
+    if key:
+        req.add_header("Idempotency-Key", key)
+    with urlopen(req) as response:
+        return json.load(response)
+
+login = call("/auth/wechat/login", {"code": "demo"})
+headers["Authorization"] = "Bearer " + login["accessToken"]
+bill = call("/bills", {"shipper": "合成车队", "from": "成都", "to": "武汉",
+                       "date": "2025-01-01", "amount": 100, "status": "unpaid"}, "demo-create")
+ledger = f"/bills/{bill['id']}/payments"
+pay = {"amount": 30, "method": "cash"}
+receipt = call(ledger, pay, "demo-pay")
+assert call(ledger, pay, "demo-pay")["id"] == receipt["id"]
+call(f"{ledger}/{receipt['id']}/reversal", {"reason": "演练"}, "demo-reverse")
+print(call(ledger)["content"][0]["status"], call(f"/bills/{bill['id']}")["outstandingAmount"])
+PY
+```
+
+## 接口与协议
+
+统一前缀 `/api/v1`。JSON 请求使用 `Content-Type: application/json`。登录后携带 `Authorization: Bearer …`。以下四个账务写操作均要求 `Idempotency-Key`，同一租户、同一操作下重试必须复用首次的键和请求。
+
+| 方法 | 路径 | 行为 |
+| --- | --- | --- |
+| POST | `/auth/wechat/login` | 接收 code 和可选 displayName，返回 accessToken、tokenType、expiresAt 和 user |
+| POST | `/auth/logout` | 撤销当前会话，重复注销返回 ok |
+| GET | `/users/me` | 返回数字 id、字符串 tenantId 和 displayName |
+| POST | `/bills` | 仅建未收款账单，201、Location、ETag |
+| GET | `/bills` | 默认 page=0、size=50、sort=date,desc，支持小程序 size=100 |
+| GET | `/bills/{id}` | 账单、实时余额、状态与 ETag |
+| PUT | `/bills/{id}` | 完整编辑，要求 If-Match，成功返回新 ETag |
+| POST | `/bills/{billId}/payments` | 追加收款，201、Location，返回账单余额 |
+| GET | `/bills/{billId}/payments` | 默认 page=0、size=20，包含已冲正的原流水 |
+| POST | `/bills/{billId}/payments/{paymentId}/reversal` | reason 必填，一笔流水最多冲正一次 |
+
+- 页码 0–10000，每页 1–100。账单可按 date、createdAt、updatedAt、amount、shipper、code 升降序排列。流水按 paidAt 降序，两类列表用 id 降序打破平局。完整筛选与建议留待二期。传入 keyword、status、tag 等未实现参数返回 400，避免误用全量数据。
+- 金额请求范围为 0.01–99999999.99 元，最多两位小数。Rust 以 `Money(i64)` 和 PostgreSQL bigint 保存分，直接解析十进制原文，HTTP 返回元的 JSON 数字。付款方式为 cash、bank_transfer、wechat、alipay、other。账单编号按 UTC+8 当日和租户序列生成。
+- 返回 `X-Request-Id`、`Cache-Control: no-store`、`Pragma: no-cache`。错误为 `application/problem+json`。实测旧服务的请求体校验、缺必填头、解析及部分协议错误使用 `about:blank`，请求 ID 在头中。业务与安全错误还提供 code 和 requestId。缺版本返回 428，过期版本或键冲突为 409 RESOURCE_CONFLICT，锁竞争为 409 CONCURRENT_OPERATION。后者应复用原命令重试。429 携带 Retry-After 秒数。
+- 非法或过期令牌访问受保护接口返回 401。小程序静默续期后须确认 id 和 tenantId 一致再重试。跨租户资源返回 404。不能直接设收款状态，也不能将金额调低到已收金额以下。
+
+## 事务与模块
+
+`http_v1` 负责路由、请求边界和协议映射，`identity` 负责微信绑定、会话和身份，`billing` 负责账单、收款、冲正和分页。应用层使用 `BusinessChainExecutor` 顺序串接处理器，错误短路。微信外部 I/O 在事务外完成。写入链按已核验身份、输入校验与规范化、锁和重放、业务规则、持久化、幂等记录、审计与结果映射执行。
+
+- 建单先查键，再锁当前租户的 bill_sequences 行并复查。编辑、收款和冲正使用 READ COMMITTED 锁定租户账单行，拿锁后通过独立语句读取未冲正流水的合计。余额和状态随读计算。分页在只读 REPEATABLE READ 事务中取得一致的总数和内容。
+- 完整规范化命令包含目标 ID、编辑版本、去重排序后的标签、可选时间、备注等。指纹覆盖命令的稳定序列化，服务端生成的时间和令牌不参与。后续修改指纹格式或编辑快照结构时需要兼容旧记录。跨账单并发撞键时回滚失败方的全部写入，重新读取胜方记录再比较。
+- 编辑重试返回当时的账单快照和 ETag。建单重试返回当前账单。收款及冲正重试返回当前流水和当前账单余额。命中重放时不会再次生成流水、版本或审计。业务进程对收款、冲正、命令和审计无更新或删除权限。
+
+## 独立数据库与迁移
+
+以下为新库权限示例，数据库管理员只需在新的专用实例或数据库中准备一次。用安全的独立渠道为两个 LOGIN 角色配置认证，禁止将口令写入脚本或 Git。默认的 public schema 必须存在，业务账号不能创建对象。迁移账号仅拥有 demeter schema。库名和两个 LOGIN 名称可调整，授权组名和 schema 名称固定。
+
+```sql
+CREATE ROLE demeter_app NOLOGIN;
+CREATE ROLE demeter_runner LOGIN IN ROLE demeter_app;
+CREATE ROLE demeter_migrator LOGIN;
+CREATE DATABASE demeter_rust;
+REVOKE ALL ON DATABASE demeter_rust FROM PUBLIC;
+GRANT CONNECT ON DATABASE demeter_rust TO demeter_migrator, demeter_app;
+```
+
+在新库 `demeter_rust` 内另行执行。
+
+```sql
+REVOKE CREATE ON SCHEMA public FROM PUBLIC;
+CREATE SCHEMA demeter AUTHORIZATION demeter_migrator;
+```
+
+在独立迁移进程中注入 FLYWAY_PASSWORD 和需要的数据库信任配置。以下为示例地址，运行前替换为已授权的独立环境。
+
+```sh
+export FLYWAY_URL='jdbc:postgresql://db.example.invalid:5432/demeter_rust?sslmode=verify-full'
+export FLYWAY_USER=demeter_migrator
+scripts/flyway.sh migrate
+scripts/flyway.sh validate
+```
+
+`db/migration` 从 V1 开始，只追加。迁移前校验，禁止 clean、自动基线和乱序执行。独立 validate 校验历史记录及校验和。健康检查不能代替 Flyway。业务进程不建表、不执行迁移、无历史表写权限。部署流水线须先独立完成迁移和校验。
+
+未来人工导入要先明确 AppID、OpenID 与账本的绑定。可显式指定 tenants.tenant_id 和 accounts.id，账单和流水也支持显式数字 ID。按租户建立 bill_sequences 并对齐编号，校正各 identity 序列，校验未冲正余额、关联和公开标识。未知绑定始终新建独立租户。不要导入旧会话或把旧系统的指纹直接当成本系统幂等记录。切换前需核对仍在客户端等待重试的旧命令，避免跨系统再次入账。这里未实现或执行导入。
+
+## 业务配置与运维
+
+业务进程只接收业务配置。通过密钥管理设施提供 DEMETER_DATABASE_URL、WECHAT_APP_ID、WECHAT_APP_SECRET，禁止输出实际值。连接串形式为 `postgresql://demeter_runner@db.example.invalid:5432/demeter_rust?sslmode=verify-full`，按环境注入认证和信任根。
+
+```sh
+cargo build --locked --release
+export DEMETER_ENV=production DEMETER_WECHAT=real
+export DEMETER_BIND=127.0.0.1:3100 DEMETER_MANAGEMENT=127.0.0.1:3101
+./target/release/demeter
+```
+
+- 默认生产模式。缺少微信配置、生产选择替身、携带 Flyway 配置、非回环管理地址、远程生产数据库未配置 verify-full、数据库版本或权限检查不合格时拒绝启动。替身仅限 development、回环监听、本地 phase1_sandbox 库同时满足时使用。
+- `GET /health` 检查进程，`GET /ready` 检查数据库连通、版本和关键权限，异常返回 503。二者只在独立回环端口暴露，不应由公网入口转发。业务进程提供 HTTP/1，由受信 HTTPS 入口终止 TLS。日志仅记录安全的请求 ID、路由模板、状态和耗时，不记录查询串、身份凭证、原文或 SQL 参数。
+- Axum、Tokio、Serde/serde_json、chrono 随二进制交付。SQLx 使用最多 8 个 PostgreSQL 连接，获取连接超时 4 秒，锁等待 2 秒，语句超时 6 秒。PostgreSQL 需要独立备份、恢复演练、磁盘和连接监控。Flyway CLI 和 JVM 只用于迁移或测试。
+- reqwest 使用 rustls，换码只访问微信官方 HTTPS 接口，禁止重定向，连接和总超时分别为 3 秒和 6 秒。需允许访问 api.weixin.qq.com:443，保护代理日志中的敏感参数。getrandom、base64、sha2 使用系统随机源生成 32 字节令牌，仅持久化 SHA-256 摘要。会话有效期 30 天，每账号最多 10 个活跃会话。
+- JSON 请求体上限 64 KiB，读取超时 10 秒。登录按直连 IP 每分钟 10 次，其他请求按已验证账号或匿名 IP 每分钟 600 次。限流在单进程内，重启会重置。不信任客户端转发头，反向代理后登录可能共用 IP 配额，应在受信入口配合限流。当前没有自动清理任务，需监控会话、幂等、审计和流水增长量。
+
+## 串行验证
+
+在 `backend-rust/` 下依次运行。普通 cargo test 会明确忽略需要专用实例的测试，下一条数据库测试命令单独执行这些用例。
+
+```sh
+export CARGO_BUILD_JOBS=2 CARGO_PROFILE_DEV_DEBUG=0
+cargo fmt --check
+cargo clippy --all-targets --all-features -- -D warnings
+cargo test --all-features
+scripts/sandbox.sh test
+scripts/sandbox.sh migration
+scripts/reference.sh
+cd ..
+node --test --test-concurrency=1 miniprogram/tests/*.test.js
+sh scripts/ai-harness-preflight.sh
+sh scripts/ai-harness-verify.sh
+git diff --check
+```
+
+- `scripts/sandbox.sh test` 使用真实 PostgreSQL 和实际 HTTP 进程。验证权限与就绪状态、身份绑定与会话、租户隔离、精度、版本、重放、冲正、限流和回滚。一个连接持锁并通过 pg_locks 观察两个独立请求都在等待，再释放锁。覆盖 100 元账单上两笔 70 元、同键 30 元、同键 30 与 30.01 元、跨账单撞键和并发冲正。故意让最终审计失败检查回滚，另有丢弃成功响应再重启进程的测试。
+- `scripts/sandbox.sh migration` 在新库执行迁移、校验、重复迁移，并确认改变临时副本的校验和会被拒绝。
+- `scripts/reference.sh` 从 Git HEAD 的 backend 导出临时构建目录，使用 JDK 17 和 Maven Wrapper 打包 Java 服务，未修改原目录。默认查找 Maven 本地仓库的 H2 2.3.232，非默认路径可设置 H2_JAR。缓存已齐时可传 `--offline`。已有同版本 Java 构建产物时可直接执行 `scripts/sandbox.sh diff`。Java 使用 test 配置、内存 H2 和测试换码，Rust 仍使用真实 PostgreSQL。两套实例仅监听回环地址。
+- `tests/diff.py` 逐请求比较 64 个合成场景。动态映射用户、租户、账单、流水和会话，校验时间关联、字段类型、空值省略、状态码、错误文案、Location、ETag、请求追踪和禁缓存。覆盖登录及续期、建单、分页、编辑、收款、冲正、跨租户、重放、退出和错误分支。H2 对照只说明 Java HTTP 行为，不能验证数据库锁。
+- 本次仓库与附件缺少 `docs/RUST_MONOLITH_MIGRATION.md`、`docs/samples/rust-api-baseline.json` 和 `docs/samples/rust-ledger-prototype.sql`。无法逐条核对设计文本、原型或回放原 1–52 步。已按需求中给出的第 25、26、29 步语义分别验证旧编辑快照、原创建的当前实体和原收款的当前实体。第 1–24、27–28、30–52 步的原始内容与适用性未知。64 项合成对照独立计数。
+
+完整筛选、建议、昵称编辑、删除恢复、OCR、管理台和维护任务均在本期范围外。没有做真机、真实微信、生产网络或切换验证。
