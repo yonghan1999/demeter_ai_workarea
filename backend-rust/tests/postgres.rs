@@ -196,10 +196,11 @@ async fn grants_schema_and_http_boundaries() {
     .fetch_one(&app.db)
     .await
     .unwrap();
-    assert_eq!(version, "5");
+    assert_eq!(version, "6");
     for sql in [
         "CREATE TABLE demeter.forbidden (n int)",
         "SELECT * FROM flyway_schema_history",
+        "UPDATE flyway_schema_history SET success=true",
         "UPDATE payments SET amount_cents=1",
         "DELETE FROM reversals",
         "TRUNCATE commands",
@@ -229,6 +230,47 @@ async fn grants_schema_and_http_boundaries() {
         .unwrap();
     assert_eq!(drift.status(), 503);
     assert_eq!(app.client.get(&ready).send().await.unwrap().status(), 200);
+    let read_only: bool = sqlx::query_scalar(
+        "SELECT NOT has_table_privilege('runtime_schema_status','INSERT,UPDATE,DELETE')
+             AND failures=0 FROM runtime_schema_status",
+    )
+    .fetch_one(&runtime)
+    .await
+    .unwrap();
+    assert!(read_only);
+    for (break_it, repair) in [
+        (
+            "UPDATE flyway_schema_history SET success=false WHERE version='4'",
+            "UPDATE flyway_schema_history SET success=true WHERE version='4'",
+        ),
+        (
+            "UPDATE flyway_schema_history SET version='90' WHERE version='3'",
+            "UPDATE flyway_schema_history SET version='3' WHERE version='90'",
+        ),
+        (
+            "REVOKE INSERT(command_key) ON commands FROM demeter_app",
+            "GRANT INSERT(command_key) ON commands TO demeter_app",
+        ),
+        (
+            "REVOKE INSERT(source_key) ON payments FROM demeter_app",
+            "GRANT INSERT(source_key) ON payments TO demeter_app",
+        ),
+    ] {
+        sqlx::query(break_it).execute(&app.db).await.unwrap();
+        let down = app.client.get(&ready).send().await.unwrap();
+        sqlx::query(repair).execute(&app.db).await.unwrap();
+        assert_eq!(down.status(), 503, "{break_it}");
+        assert_eq!(app.client.get(&ready).send().await.unwrap().status(), 200);
+        assert_eq!(
+            app.client
+                .get(format!("{}/health", app.management))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            200
+        );
+    }
     let auth = app.token("limits").await;
     let path = "/bills";
     send(app.get(&auth, "/bills?status=paid"), 200).await;

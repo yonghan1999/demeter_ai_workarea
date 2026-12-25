@@ -38,7 +38,12 @@ fn address() -> String {
         .to_string()
 }
 
-async fn launch(role: &str, scope: &str, access: &str, secret: &str) -> (Process, String) {
+async fn launch(
+    role: &str,
+    scope: &str,
+    access: &str,
+    secret: &str,
+) -> (Process, String, RequestBuilder) {
     let bind = address();
     let ops = address();
     let probe = uuid::Uuid::new_v4().to_string();
@@ -67,16 +72,20 @@ async fn launch(role: &str, scope: &str, access: &str, secret: &str) -> (Process
         assert!(child.0.try_wait().unwrap().is_none(), "{role} stopped");
         if let Ok(res) = http.get(&ready).send().await {
             assert_eq!(res.status(), 401);
-            assert_eq!(
-                http.get(&ready)
-                    .bearer_auth(&probe)
-                    .send()
-                    .await
-                    .unwrap()
-                    .status(),
-                200
-            );
-            return (child, format!("http://{bind}/admin"));
+            let probe_request = http.get(&ready).bearer_auth(&probe);
+            if role == "admin" {
+                assert_eq!(
+                    probe_request
+                        .try_clone()
+                        .unwrap()
+                        .send()
+                        .await
+                        .unwrap()
+                        .status(),
+                    200
+                );
+            }
+            return (child, format!("http://{bind}/admin"), probe_request);
         }
         sleep(Duration::from_millis(40)).await;
     }
@@ -85,7 +94,7 @@ async fn launch(role: &str, scope: &str, access: &str, secret: &str) -> (Process
 impl Console {
     async fn new(scope: &str, access: &str) -> Self {
         let key = uuid::Uuid::new_v4().to_string();
-        let (process, base) = launch("admin", scope, access, &key).await;
+        let (process, base, _) = launch("admin", scope, access, &key).await;
         let http = client();
         assert_eq!(http.get(&base).send().await.unwrap().status(), 303);
         let path = format!("{base}/login");
@@ -438,7 +447,7 @@ async fn maintenance_mutex_retention_and_reconciliation_alerts() {
         .execute(&mut *held)
         .await
         .unwrap();
-    let (_p, _) = launch("maintenance", "", "", "").await;
+    let (_p, _, probe) = launch("maintenance", "", "", "").await;
     let wait = |job: &'static str| {
         let db = app.db.clone();
         async move {
@@ -464,6 +473,10 @@ async fn maintenance_mutex_retention_and_reconciliation_alerts() {
     };
     let (_, alert, counts) = wait("reconcile").await;
     assert_eq!(alert.as_deref(), Some("LEDGER_MISMATCH"));
+    assert_eq!(
+        probe.try_clone().unwrap().send().await.unwrap().status(),
+        503
+    );
     assert_eq!(counts["abnormal"], 1);
     sleep(Duration::from_millis(180)).await;
     let runs: i64 = sqlx::query_scalar("SELECT count(*) FROM maintenance_runs WHERE job='cleanup'")
@@ -473,7 +486,7 @@ async fn maintenance_mutex_retention_and_reconciliation_alerts() {
     assert_eq!(runs, 0);
     assert!(file.exists());
     held.commit().await.unwrap();
-    let (_again, _) = launch("maintenance", "", "", "").await;
+    let (_again, _, _) = launch("maintenance", "", "", "").await;
     let (status, _, counts) = wait("cleanup").await;
     assert_eq!(status, "SUCCEEDED");
     assert_eq!(counts["images"], 1);
@@ -491,6 +504,33 @@ async fn maintenance_mutex_retention_and_reconciliation_alerts() {
     .await;
     let admin = Console::new("*", "operate").await;
     assert!(admin.page("/maintenance").await.contains("LEDGER_MISMATCH"));
+    // A new cleanup success cannot hide a failed, unrelated reconciliation.
+    for (job, state, age, expected) in [
+        ("cleanup", "SUCCEEDED", 0, 503),
+        ("reconcile", "SUCCEEDED", 0, 200),
+        ("cleanup", "FAILED", 0, 503),
+        ("cleanup", "RUNNING", 0, 200),
+        ("cleanup", "RUNNING", 5, 503),
+        ("cleanup", "SUCCEEDED", 0, 200),
+    ] {
+        sqlx::query("INSERT INTO maintenance_runs(job,status,started_at,finished_at)
+            VALUES ($1,$2,now()-make_interval(hours=>$3),CASE WHEN $2='RUNNING' THEN NULL ELSE now() END)")
+            .bind(job).bind(state).bind(age).execute(&app.db).await.unwrap();
+        assert_eq!(
+            probe.try_clone().unwrap().send().await.unwrap().status(),
+            expected,
+            "{job}/{state}"
+        );
+        assert_eq!(
+            app.client
+                .get(format!("{}/ready", app.management))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            200
+        );
+    }
     admin
         .run(&format!("/ocr/{public}/retry"), "expired", "", 409)
         .await;

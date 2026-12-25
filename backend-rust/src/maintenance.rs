@@ -8,6 +8,22 @@ use sqlx::{PgConnection, PgPool};
 use std::{fs, path::PathBuf, time::Duration};
 use tokio::time::{Instant, sleep};
 
+// Readiness only. A failed last run must not prevent a restart from repairing it.
+pub async fn check_runs(pool: &PgPool) -> Result<()> {
+    let healthy: bool = sqlx::query_scalar(
+        "SELECT NOT EXISTS (
+            SELECT FROM (
+                SELECT DISTINCT ON (job) status,started_at FROM maintenance_runs
+                ORDER BY job,id DESC
+            ) latest WHERE status IN ('FAILED','PARTIAL_FAILURE')
+              OR (status='RUNNING' AND started_at < now()-interval '2 hours')
+        )",
+    )
+    .fetch_one(pool)
+    .await?;
+    healthy.then_some(()).ok_or(Error::Internal)
+}
+
 pub async fn run(pool: &PgPool, storage: &Storage) {
     let mut next_cleanup = Instant::now();
     loop {

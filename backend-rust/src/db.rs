@@ -25,11 +25,21 @@ pub async fn connect(options: PgConnectOptions, kind: Kind) -> Result<PgPool> {
         .acquire_timeout(Duration::from_secs(4))
         .connect_with(options)
         .await?;
-    ready(&db, kind).await?;
+    check_database(&db, kind).await?;
     Ok(db)
 }
 
 pub async fn ready(pool: &PgPool, kind: Kind) -> Result<()> {
+    check_database(pool, kind).await?;
+    if matches!(kind, Kind::Maintenance) {
+        crate::maintenance::check_runs(pool).await?;
+    }
+    Ok(())
+}
+
+const REQUIRED_SCHEMA: i32 = 6;
+
+async fn check_database(pool: &PgPool, kind: Kind) -> Result<()> {
     let group = match kind {
         Kind::Api => "demeter_app",
         Kind::Worker => "demeter_worker",
@@ -44,7 +54,9 @@ pub async fn ready(pool: &PgPool, kind: Kind) -> Result<()> {
           AND NOT has_database_privilege(current_database(),'CREATE,TEMP')
           AND NOT has_schema_privilege('demeter','CREATE')
           AND NOT has_schema_privilege('public','CREATE')
-          AND NOT has_table_privilege('demeter.flyway_schema_history','INSERT,UPDATE,DELETE')
+          AND NOT has_table_privilege('demeter.flyway_schema_history','DELETE,TRUNCATE')
+          AND NOT has_any_column_privilege('demeter.flyway_schema_history','SELECT,INSERT,UPDATE')
+          AND ($1='demeter_app' OR NOT has_column_privilege('payments','source_key','SELECT'))
           AND NOT has_table_privilege('audit_events','DELETE,TRUNCATE')
           AND NOT has_table_privilege('bills','DELETE,TRUNCATE')
           AND NOT has_table_privilege('payments','DELETE,TRUNCATE')
@@ -75,51 +87,38 @@ pub async fn ready(pool: &PgPool, kind: Kind) -> Result<()> {
             return Err(Error::Internal);
         }
     }
+    let required: bool = sqlx::query_scalar(include_str!("db/required.sql"))
+        .bind(group)
+        .bind(REQUIRED_SCHEMA)
+        .fetch_one(pool)
+        .await?;
+    if !required {
+        return Err(Error::Internal);
+    }
+
+    // Capabilities that must remain unavailable, even via inherited grants.
     let check = match kind {
         Kind::Admin => {
-            "SELECT has_table_privilege('admin_sessions','SELECT,INSERT')
-            AND has_column_privilege('tenants','active','UPDATE')
-            AND has_column_privilege('accounts','active','UPDATE')
-            AND has_column_privilege('sessions','revoked_at','UPDATE')
-            AND has_table_privilege('audit_events','SELECT')
-            AND has_column_privilege('reversals','reason','INSERT')
-            AND NOT has_any_column_privilege('payments','INSERT')
+            "SELECT NOT has_any_column_privilege('payments','INSERT')
             AND NOT has_column_privilege('bills','amount_cents','UPDATE')
             AND NOT has_column_privilege('ocr_tasks','result','SELECT')"
         }
         Kind::Maintenance => {
-            "SELECT has_column_privilege('maintenance_runs','job','INSERT')
-            AND has_table_privilege('sessions','DELETE')
-            AND has_column_privilege('ocr_tasks','storage_deleted_at','UPDATE')
-            AND NOT has_any_column_privilege('bills','UPDATE')
+            "SELECT NOT has_any_column_privilege('bills','UPDATE')
             AND NOT has_any_column_privilege('payments','INSERT')"
         }
         Kind::Worker => {
-            "SELECT pg_has_role(current_user,'demeter_worker','USAGE')
-          AND NOT pg_has_role(current_user,'demeter_app','SET')
-          AND NOT has_any_column_privilege('sessions','SELECT')
-          AND NOT has_any_column_privilege('payments','INSERT')
-          AND NOT has_any_column_privilege('bills','UPDATE')
-          AND has_column_privilege('ocr_tasks','result','UPDATE')
-          AND has_column_privilege('ocr_tasks','lease_until','UPDATE')"
+            "SELECT NOT has_any_column_privilege('sessions','SELECT')
+            AND NOT has_any_column_privilege('payments','INSERT')"
         }
         Kind::Api => {
-            "SELECT pg_has_role(current_user,'demeter_app','USAGE')
-          AND NOT pg_has_role(current_user,'demeter_worker','SET')
-          AND NOT has_column_privilege('ocr_tasks','result','UPDATE')
-          AND has_column_privilege('ocr_tasks','hint','INSERT')
-          AND has_column_privilege('bills','version','UPDATE')
-          AND has_column_privilege('bills','deleted_at','UPDATE')
-          AND has_column_privilege('accounts','display_name','UPDATE')
-          AND NOT has_any_column_privilege('tenants','UPDATE')
-          AND NOT has_column_privilege('accounts','active','UPDATE')
-          AND has_column_privilege('sessions','revoked_at','UPDATE')
-          AND NOT EXISTS (
-              SELECT FROM unnest(ARRAY['tenants','accounts','bill_sequences','sessions','bills',
-                                       'payments','reversals','commands','audit_events']) t
-              WHERE NOT has_any_column_privilege(t,'INSERT')
-                 OR (t <> 'audit_events' AND NOT has_table_privilege(t,'SELECT'))
-                 OR has_table_privilege(t,'DELETE,TRUNCATE'))"
+            "SELECT NOT has_column_privilege('ocr_tasks','result','UPDATE')
+            AND NOT has_any_column_privilege('tenants','UPDATE')
+            AND NOT has_column_privilege('accounts','active','UPDATE')
+            AND NOT EXISTS (
+                SELECT FROM unnest(ARRAY['tenants','accounts','bill_sequences','sessions','bills',
+                                         'payments','reversals','commands','audit_events']) t
+                WHERE has_table_privilege(t,'DELETE,TRUNCATE'))"
         }
     };
     let safe: bool = sqlx::query_scalar(check).fetch_one(pool).await?;
