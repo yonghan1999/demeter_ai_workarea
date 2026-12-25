@@ -418,6 +418,22 @@ async fn admin_reversal_and_user_payment_share_the_bill_lock() {
     let counts:(i64,i64)=sqlx::query_as("SELECT (SELECT count(*) FROM reversals WHERE payment_id=$1 AND created_by IS NULL),
         (SELECT count(*) FROM audit_events WHERE action='ADMIN_PAYMENT_REVERSED' AND resource_id=$1)").bind(pid).fetch_one(&app.db).await.unwrap();
     assert_eq!(counts, (1, 1));
+
+    // The export must link a system reversal via its administrator command.
+    let ledger: Vec<String> = sqlx::query_scalar(include_str!("../../ops/target-ledger.sql"))
+        .fetch_all(&app.db)
+        .await
+        .unwrap();
+    let rows: Vec<Value> = ledger
+        .iter()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .filter(|r| r[4] == id && r[5] == pid && r[2] != "PAYMENT")
+        .collect();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0][2], "ADMIN_REVERSAL");
+    assert_eq!(rows[0][6], 7000);
+    use sha2::{Digest, Sha256};
+    assert_eq!(rows[0][7], format!("{:x}", Sha256::digest(b"reverse")));
 }
 
 #[tokio::test]

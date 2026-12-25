@@ -54,6 +54,8 @@ psql -X -v ON_ERROR_STOP=1 -f ops/reconcile.sql
 
 在仓库根目录运行 `cd backend-rust && scripts/sandbox.sh restore`。脚本仅使用随机端口的临时实例。写入合成身份、撤销会话、原单、流水、冲正、命令、审计、候选和 PNG，关闭数据库，将数据库和卷复制到备份目录，再恢复到另一个目录，启动恢复副本、执行 Flyway validate 和 [只读 SQL](reconcile.sql)。检查账单 10000 分、两笔收款合计 7001 分、冲正 4000 分、净收 3001 分、待收 6999 分，版本 3，原图摘要、候选顺序和身份关联一致。临时实例退出后清理。
 
+可选的双库核对演练在 `backend-rust/` 运行 `DEMETER_TEST_MYSQL=1 scripts/sandbox.sh restore`。先在本机准备 Bash、GNU sort、Docker 和 [测试脚本](../tests/mysql-source.sh) 指定摘要的 MySQL 8.4 镜像。脚本禁止拉取镜像，临时容器关闭网络，不挂载宿主目录。用旧库 SQL 迁移创建合成表和数据，在只读事务执行来源清单查询。备份前将 MySQL 的 4 条记录同预期样本、PostgreSQL 输出分别核对，恢复后再以同一预期样本核对 PostgreSQL 副本。这里验证的是查询和双向比对，未运行 Java 类迁移，不代替旧应用升级验证。管理员冲正的目标键及归属另由 PostgreSQL 管理台并发测试覆盖。
+
 正式环境应在写入与异步作业暂停后记录同一恢复点，旧 MySQL 备份包含一致性快照与日志位置，新 PostgreSQL 保存基准备份和连续 WAL，卷使用一致性快照。加密异地保存，恢复密钥分开管理。只能在数据库已正常停止时直接复制完整 PGDATA，含外置表空间和 WAL，恢复使用相同大版本、平台和合适的属主权限。在线备份采用数据库支持的工具。先恢复到隔离地址，禁止外联和 Worker 启动，核对实际 RPO、RTO 与校验和。目标机器还须验证加密卷、PITR、跨主机恢复、定时备份和告警接收。
 
 ## 停写、放行与回退

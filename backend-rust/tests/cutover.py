@@ -1,6 +1,7 @@
 """Exercise the offline comparison with the restored PostgreSQL snapshot, never a live export."""
 import hashlib
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -20,7 +21,13 @@ rows = [
 ]
 with tempfile.TemporaryDirectory(dir="target") as folder:
     source = Path(folder, "source.jsonl")
-    source.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    if os.getenv("DEMETER_TEST_MYSQL") == "1" and os.getenv("DEMETER_DRILL") == "seed":
+        with source.open("wb") as out:
+            subprocess.run(["bash", "tests/mysql-source.sh"], stdout=out, check=True)
+        assert sorted(map(json.loads, source.read_text().splitlines())) == sorted(rows)
+        print("MySQL source ledger matched the four synthetic records", flush=True)
+    else:
+        source.write_text("".join(json.dumps(r) + "\n" for r in rows))
     target = Path(folder, "target.jsonl")
     actual = [json.loads(line) for line in sys.stdin]
 
