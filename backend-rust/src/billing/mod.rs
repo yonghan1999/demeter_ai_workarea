@@ -174,7 +174,7 @@ pub struct Page {
 }
 
 impl Page {
-    fn offset(self) -> Result<i64> {
+    pub fn offset(self) -> Result<i64> {
         if !(0..=10000).contains(&self.index) || !(1..=100).contains(&self.size) {
             return Err(Error::rule("分页位置超出允许范围"));
         }

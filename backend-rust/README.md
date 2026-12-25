@@ -1,6 +1,6 @@
-# Demeter Rust 单体 · 2A
+# Demeter Rust 单体 · 2B
 
-一个 Cargo 包，业务进程为 `demeter`。仅依赖独立 PostgreSQL 和微信换码服务。仓库中的 Java 仅用于协议对照。此阶段不连接原 MySQL，不导入存量数据或旧会话，不切换入口。
+一个 Cargo 包，业务进程为 `demeter`。生产使用独立 PostgreSQL、微信换码、OCR 共享私有卷和 Worker 侧 Qwen。仓库中的 Java 仅用于协议对照。此阶段不连接原 MySQL，不导入存量数据或旧会话，不切换入口。
 
 ## 在本地跑通账务流程
 
@@ -70,6 +70,10 @@ PY
 | POST | `/bills/{billId}/payments` | 追加收款，201、Location，返回账单余额 |
 | GET | `/bills/{billId}/payments` | 默认 page=0、size=20，包含已冲正的原流水 |
 | POST | `/bills/{billId}/payments/{paymentId}/reversal` | reason 必填，一笔流水最多冲正一次 |
+| POST | `/ocr/tasks` | multipart 的 image 和可选 recognitionHint，要求 Idempotency-Key，202 和 Location |
+| GET | `/ocr/tasks` | 摘要按创建时间和 id 倒序，默认每页 20，可选 status 大写枚举 |
+| GET | `/ocr/tasks/{id}` | UUID 详情，成功时包含 result.bills 有序数组 |
+| POST | `/ocr/tasks/{id}/retry` | 失败且原图未清理时可重试，同键返回任务当前状态 |
 
 - 页码 0–10000，每页 1–100。账单可按 date、createdAt、updatedAt、amount、shipper、code 升降序排列。流水按 paidAt 降序，两类列表用 id 降序打破平局。支持 keyword、code、shipper、status、tag、startDate、endDate 的交集。按运输日期含首尾，关键字含路线与标签，列表中 % 和 _ 按字面匹配。总数与分页共用筛选条件。
 - 金额请求范围为 0.01–99999999.99 元，最多两位小数。Rust 以 `Money(i64)` 和 PostgreSQL bigint 保存分，直接解析十进制原文，HTTP 返回元的 JSON 数字。付款方式为 cash、bank_transfer、wechat、alipay、other。账单编号按 UTC+8 当日和租户序列生成。
@@ -88,15 +92,17 @@ PY
 
 ## 独立数据库与迁移
 
-以下为新库权限示例，数据库管理员只需在新的专用实例或数据库中准备一次。用安全的独立渠道为两个 LOGIN 角色配置认证，禁止将口令写入脚本或 Git。默认的 public schema 必须存在，业务账号不能创建对象。迁移账号仅拥有 demeter schema。库名和两个 LOGIN 名称可调整，授权组名和 schema 名称固定。
+以下为新库权限示例，数据库管理员只需在新的专用实例或数据库中准备一次。用安全的独立渠道为各 LOGIN 角色配置认证，禁止将口令写入脚本或 Git。默认的 public schema 必须存在，业务账号不能创建对象。迁移账号仅拥有 demeter schema。库名和各 LOGIN 名称可调整，授权组名和 schema 名称固定。
 
 ```sql
 CREATE ROLE demeter_app NOLOGIN;
+CREATE ROLE demeter_worker NOLOGIN;
+CREATE ROLE demeter_ocr_runner LOGIN IN ROLE demeter_worker;
 CREATE ROLE demeter_runner LOGIN IN ROLE demeter_app;
 CREATE ROLE demeter_migrator LOGIN;
 CREATE DATABASE demeter_rust;
 REVOKE ALL ON DATABASE demeter_rust FROM PUBLIC;
-GRANT CONNECT ON DATABASE demeter_rust TO demeter_migrator, demeter_app;
+GRANT CONNECT ON DATABASE demeter_rust TO demeter_migrator, demeter_app, demeter_worker;
 ```
 
 在新库 `demeter_rust` 内另行执行。
@@ -125,7 +131,8 @@ scripts/flyway.sh validate
 
 ```sh
 cargo build --locked --release
-export DEMETER_ENV=production DEMETER_WECHAT=real
+export DEMETER_ENV=production DEMETER_ROLE=api DEMETER_WECHAT=real
+export DEMETER_OCR_ROOT=/srv/demeter/images DEMETER_OCR_SHARED=true
 export DEMETER_BIND=127.0.0.1:3100 DEMETER_MANAGEMENT=127.0.0.1:3101
 ./target/release/demeter
 ```
@@ -135,6 +142,23 @@ export DEMETER_BIND=127.0.0.1:3100 DEMETER_MANAGEMENT=127.0.0.1:3101
 - Axum、Tokio、Serde/serde_json、chrono 随二进制交付。SQLx 使用最多 8 个 PostgreSQL 连接，获取连接超时 4 秒，锁等待 2 秒，语句超时 6 秒。PostgreSQL 需要独立备份、恢复演练、磁盘和连接监控。Flyway CLI 和 JVM 只用于迁移或测试。
 - reqwest 使用 rustls，换码只访问微信官方 HTTPS 接口，禁止重定向，连接和总超时分别为 3 秒和 6 秒。需允许访问 api.weixin.qq.com:443，保护代理日志中的敏感参数。getrandom、base64、sha2 使用系统随机源生成 32 字节令牌，仅持久化 SHA-256 摘要。会话有效期 30 天，每账号最多 10 个活跃会话。
 - JSON 请求体上限 64 KiB，读取超时 10 秒。登录按直连 IP 每分钟 10 次，其他请求按已验证账号或匿名 IP 每分钟 600 次。限流在单进程内，重启会重置。不信任客户端转发头，反向代理后登录可能共用 IP 配额，应在受信入口配合限流。当前没有自动清理任务，需监控会话、幂等、审计和流水增长量。
+
+## OCR 与 Worker
+
+API 与 Worker 分别运行同一个程序，使用独立登录角色和连接池。先挂载专用可读写的持久卷，各角色使用相同系统用户，绝对路径无符号链接，目录权限 0700，图片 0600。必须确认是同一个卷，再配 `DEMETER_OCR_SHARED=true`。启动和就绪检查都会试写，无法自动判断两台机器是否挂载了同一个卷。开发沙箱自动创建临时目录，`run` 只起 API，`test` 和 `reference.sh` 会另起 Worker 与回环替身。
+
+在独立进程里注入属于 demeter_worker 组的 DEMETER_DATABASE_URL 和 DASHSCOPE_API_KEY。不要向 API 注入供应商凭据，也不要向 Worker 注入微信凭据。生产示例使用不同的管理端口。
+
+```sh
+export DEMETER_ENV=production DEMETER_ROLE=worker DEMETER_MANAGEMENT=127.0.0.1:3102
+export DEMETER_OCR_ROOT=/srv/demeter/images DEMETER_OCR_SHARED=true DEMETER_OCR_PROVIDER=qwen
+./target/release/demeter
+```
+
+- Axum multipart 和 imagesize 检查 JPEG、PNG、WebP、HEIC、HEIF 的签名和尺寸元数据，图片最多 10 MiB、单边 12000、4000 万像素，补充说明上限 500 个 UTF-16 单元。没有完整解码图片。最多同时接收四个上传，multipart 上限 11 MiB，账号每分钟上传 20 次、重试 10 次。uuid 生成公开任务标识。依赖均随二进制交付。
+- PostgreSQL 以 SKIP LOCKED 认领，版本和租约双重校验，租期 25 分钟，识别超时 10 分钟，瞬态故障 30、60 秒退避，共 3 次。每个 Worker 串行处理。进程在外部调用后崩溃可能产生额外供应商费用。监控最老任务等待时间、失败分类、租约丢失、磁盘和配额。
+- Worker 只向 dashscope.aliyuncs.com:443 发送本任务图片、提示、当前租户未删除账单的候选词和最近十个任务的说明。须评估供应商授权、隐私和成本。无重定向，不持久化原始响应。请求模型 qwen3-vl-plus，最多 4096 个输出 token。结果校验后按原顺序保存最多 100 条，金额走十进制，合并由小程序按原键调用建单和收款。
+- 上传同键比较内容摘要、媒体类型和去空格后的说明。失败时删除新对象，提交确认丢失时保留，按孤儿文件宽限期处理。原图路径由租户摘要与 UUID 生成，用户接口不提供下载或存储键。备份必须包括数据库和卷。
 
 ## 串行验证
 
@@ -158,7 +182,7 @@ git diff --check
 - `scripts/sandbox.sh test` 使用真实 PostgreSQL 和实际 HTTP 进程。验证权限与就绪状态、身份绑定与会话、租户隔离、精度、版本、重放、冲正、限流和回滚。一个连接持锁并通过 pg_locks 观察两个独立请求都在等待，再释放锁。覆盖 100 元账单上两笔 70 元、同键 30 元、同键 30 与 30.01 元、跨账单撞键和并发冲正。故意让最终审计失败检查回滚，另有丢弃成功响应再重启进程的测试。
 - `scripts/sandbox.sh migration` 在新库执行迁移、校验、重复迁移，并确认改变临时副本的校验和会被拒绝。
 - `scripts/reference.sh` 从 Git HEAD 的 backend 导出临时构建目录，使用 JDK 17 和 Maven Wrapper 打包 Java 服务，未修改原目录。默认查找 Maven 本地仓库的 H2 2.3.232，非默认路径可设置 H2_JAR。缓存已齐时可传 `--offline`。已有同版本 Java 构建产物时可直接执行 `scripts/sandbox.sh diff`。Java 使用 test 配置、内存 H2 和测试换码，Rust 仍使用真实 PostgreSQL。两套实例仅监听回环地址。
-- `tests/diff.py` 逐请求比较 121 个合成场景。动态映射用户、租户、账单、流水和会话，校验时间关联、字段类型、空值省略、状态码、错误文案、Location、ETag、请求追踪和禁缓存。覆盖登录及续期、建单、分页、编辑、收款、冲正、跨租户、重放、退出和错误分支。H2 对照只说明 Java HTTP 行为，不能验证数据库锁。
-- 本次仓库与附件缺少 `docs/RUST_MONOLITH_MIGRATION.md`、`docs/samples/rust-api-baseline.json` 和 `docs/samples/rust-ledger-prototype.sql`。无法逐条核对设计文本、原型或回放原 1–52 步。已按需求中给出的第 25、26、29 步语义分别验证旧编辑快照、原创建的当前实体和原收款的当前实体。第 1–24、27–28、30–52 步的原始内容与适用性未知。121 项合成对照独立计数。
+- `tests/diff.py` 逐请求比较 142 个合成场景。动态映射用户、租户、账单、流水和会话，校验时间关联、字段类型、空值省略、状态码、错误文案、Location、ETag、请求追踪和禁缓存。覆盖登录及续期、建单、分页、编辑、收款、冲正、跨租户、重放、退出和错误分支。H2 对照只说明 Java HTTP 行为，不能验证数据库锁。
+- 本次仓库与附件缺少 `docs/RUST_MONOLITH_MIGRATION.md`、`docs/samples/rust-api-baseline.json` 和 `docs/samples/rust-ledger-prototype.sql`。无法逐条核对设计文本、原型或回放原 1–52 步。已按需求中给出的第 25、26、29 步语义分别验证旧编辑快照、原创建的当前实体和原收款的当前实体。第 1–24、27–28、30–52 步的原始内容与适用性未知。142 项合成对照独立计数。
 
-详见 [覆盖清单](COVERAGE.md)。对照脚本还需要 Node.js 22+，使用原小程序服务连接 Rust 回环实例测试草稿和筛选导出。OCR、管理台和维护任务均在本期范围外。没有做真机、真实微信、生产网络或切换验证。
+详见 [覆盖清单](COVERAGE.md)。对照脚本还需要 Node.js 22+，使用原小程序服务连接 Rust 回环实例测试草稿和筛选导出。管理台和维护任务均在本期范围外。没有做真机、真实微信、生产网络或切换验证。

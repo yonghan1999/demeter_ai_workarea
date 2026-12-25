@@ -58,6 +58,7 @@ impl Server {
                 "DEMETER_DATABASE_URL",
                 env::var("DEMETER_DATABASE_URL").unwrap(),
             )
+            .env("DEMETER_OCR_ROOT", env::var("DEMETER_OCR_ROOT").unwrap())
             .env("DEMETER_ENV", "development")
             .env("DEMETER_WECHAT", "fake")
             .env("TOKIO_WORKER_THREADS", "2")
@@ -195,7 +196,7 @@ async fn grants_schema_and_http_boundaries() {
     .fetch_one(&app.db)
     .await
     .unwrap();
-    assert_eq!(version, "2");
+    assert_eq!(version, "3");
     for sql in [
         "CREATE TABLE demeter.forbidden (n int)",
         "SELECT * FROM flyway_schema_history",
@@ -781,3 +782,6 @@ async fn local_midnight_does_not_split_transport_date_or_multiply_tags() {
     ids.reverse();
     assert_eq!(ids, exported);
 }
+
+#[path = "postgres/ocr.rs"]
+mod ocr;

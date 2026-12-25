@@ -19,6 +19,7 @@ global.wx = {
   })
 };
 let token;
+let dropPayment = false;
 async function request({ url, method = 'GET', header, data }) {
   const query = method === 'GET' && data ? '?' + new URLSearchParams(data) : '';
   const res = await fetch(base + url + query, {
@@ -28,6 +29,10 @@ async function request({ url, method = 'GET', header, data }) {
   });
   const value = await res.json();
   if (!res.ok) throw Object.assign(new Error(value.detail), { statusCode: res.status, code: value.code });
+  if (dropPayment && url.endsWith('/payments') && method === 'POST') {
+    dropPayment = false;
+    throw new Error('simulated lost response');
+  }
   return { data: value, header: Object.fromEntries(res.headers) };
 }
 require.cache[require.resolve('../../miniprogram/services/api-client')] = {
@@ -60,6 +65,24 @@ async function main() {
   assert.equal(report.totalCount, 101);
   assert.equal(report.summary.totalAmount, 1010);
   await exporter.cleanup(report, id);
+  const uploader = await request({ url: '/auth/wechat/login', method: 'POST', data: { code: 'uploader' } });
+  token = uploader.data.accessToken;
+  memory.set('demeter:auth:user', uploader.data.user);
+  const [task] = await bills.listOcrTasks();
+  assert.deepEqual(task.bills.map(b => b.shipper), ['合成 OCR 甲', '合成 OCR 乙']);
+  const selected = task.bills.map(b => b.id);
+  const edits = { [selected[0]]: { status: 'paid' } };
+  dropPayment = true;
+  await assert.rejects(bills.mergeOcrTask(task.id, selected, edits), /simulated lost response/);
+  assert.equal((await bills.mergeOcrTask(task.id, selected, edits, true)).count, 2);
+  assert.equal((await bills.getOcrTask(task.id)).merged, true);
+  const merged = await bills.listBills({ keyword: '合成 OCR' });
+  assert.equal(merged.length, 2);
+  const paid = merged.find(b => b.status === 'paid');
+  assert.equal(paid.paidAmount, 30.01);
+  const ledger = await request({ url: '/bills/' + paid.id + '/payments' });
+  assert.equal(ledger.data.totalElements, 1);
+  console.log('OCR merge resumed after lost payment response, one receipt');
   console.log('Mini Program stale draft and filtered 101-row export passed');
 }
 main().catch(error => { console.error(error); process.exitCode = 1; });

@@ -5,11 +5,31 @@ use std::{
     net::{IpAddr, SocketAddr},
 };
 
+use crate::ocr::provider::Qwen;
+pub enum Role {
+    Api(Exchange),
+    Worker(Qwen),
+}
+#[derive(Clone, Copy)]
+pub enum Kind {
+    Api,
+    Worker,
+}
+impl Role {
+    pub fn kind(&self) -> Kind {
+        match self {
+            Self::Api(_) => Kind::Api,
+            Self::Worker(_) => Kind::Worker,
+        }
+    }
+}
+
 pub struct Config {
     pub bind: SocketAddr,
     pub management: SocketAddr,
     pub database: PgConnectOptions,
-    pub exchange: Exchange,
+    pub role: Role,
+    pub root: std::path::PathBuf,
 }
 
 impl Config {
@@ -65,37 +85,73 @@ impl Config {
         {
             return Err("use a named database and verify-full for remote production connections");
         }
-        let exchange = match get("DEMETER_WECHAT").as_deref() {
-            Some("fake")
-                if development
-                    && local
-                    && bind.ip().is_loopback()
-                    && database.get_database() == Some("phase1_sandbox") =>
-            {
-                Exchange::Local
+        let sandbox = development
+            && local
+            && bind.ip().is_loopback()
+            && database.get_database() == Some("phase1_sandbox");
+        let root = get("DEMETER_OCR_ROOT")
+            .ok_or("missing DEMETER_OCR_ROOT")?
+            .into();
+        if !development && get("DEMETER_OCR_SHARED").as_deref() != Some("true") {
+            return Err("production requires shared OCR storage");
+        }
+        let role = match get("DEMETER_ROLE").as_deref().unwrap_or("api") {
+            "worker" => {
+                let provider = match get("DEMETER_OCR_PROVIDER").as_deref() {
+                    Some("local") if sandbox => {
+                        let port = get("DEMETER_TEST_PORT")
+                            .and_then(|v| v.parse::<u16>().ok())
+                            .filter(|p| *p > 0)
+                            .ok_or("missing loopback provider port")?;
+                        Qwen::new(Some(port), "synthetic".into())?
+                    }
+                    Some("qwen") => {
+                        let key = get("DASHSCOPE_API_KEY")
+                            .filter(|v| v.len() >= 20 && v.bytes().all(|b| b.is_ascii_graphic()))
+                            .ok_or("missing Qwen credentials")?;
+                        Qwen::new(None, key)?
+                    }
+                    _ => return Err("configure exactly one OCR provider"),
+                };
+                Role::Worker(provider)
             }
-            None | Some("real") => {
-                let id = get("WECHAT_APP_ID")
-                    .filter(|s| {
-                        s.starts_with("wx")
-                            && s.len() == 18
-                            && s.bytes().all(|b| b.is_ascii_alphanumeric())
-                    })
-                    .ok_or("invalid WECHAT_APP_ID")?;
-                let secret = get("WECHAT_APP_SECRET")
-                    .filter(|s| {
-                        s.len() >= 32 && s.len() <= 128 && s.bytes().all(|b| b.is_ascii_graphic())
-                    })
-                    .ok_or("invalid WECHAT_APP_SECRET")?;
-                Exchange::real(id, secret).map_err(|_| "WeChat adapter initialization failed")?
-            }
-            _ => return Err("invalid WeChat mode for this environment"),
+            "api" => Role::Api(match get("DEMETER_WECHAT").as_deref() {
+                Some("fake")
+                    if development
+                        && local
+                        && bind.ip().is_loopback()
+                        && database.get_database() == Some("phase1_sandbox") =>
+                {
+                    Exchange::Local
+                }
+                None | Some("real") => {
+                    let id = get("WECHAT_APP_ID")
+                        .filter(|s| {
+                            s.starts_with("wx")
+                                && s.len() == 18
+                                && s.bytes().all(|b| b.is_ascii_alphanumeric())
+                        })
+                        .ok_or("invalid WECHAT_APP_ID")?;
+                    let secret = get("WECHAT_APP_SECRET")
+                        .filter(|s| {
+                            s.len() >= 32
+                                && s.len() <= 128
+                                && s.bytes().all(|b| b.is_ascii_graphic())
+                        })
+                        .ok_or("invalid WECHAT_APP_SECRET")?;
+                    Exchange::real(id, secret)
+                        .map_err(|_| "WeChat adapter initialization failed")?
+                }
+                _ => return Err("invalid WeChat mode for this environment"),
+            }),
+            _ => return Err("invalid DEMETER_ROLE"),
         };
         Ok(Self {
             bind,
             management,
             database,
-            exchange,
+            role,
+            root,
         })
     }
 }
@@ -108,6 +164,8 @@ mod tests {
         let parse = |url: &str, other: Option<(&str, &str)>| {
             Config::parse(|key| match key {
                 "DEMETER_DATABASE_URL" => Some(url.to_owned()),
+                "DEMETER_OCR_ROOT" => Some("/images".into()),
+                "DEMETER_OCR_SHARED" => Some("true".into()),
                 "WECHAT_APP_ID" => Some(format!("wx{}", "x".repeat(16))),
                 "WECHAT_APP_SECRET" => Some("x".repeat(32)),
                 _ => other.filter(|(k, _)| *k == key).map(|(_, v)| v.to_owned()),
@@ -123,7 +181,13 @@ mod tests {
     #[test]
     fn rejects_unsafe_configuration() {
         let parse = |vars: &[(&str, &str)]| {
-            Config::parse(|key| vars.iter().find(|p| p.0 == key).map(|p| p.1.to_string()))
+            Config::parse(|key| {
+                if key == "DEMETER_OCR_ROOT" {
+                    Some("/images".into())
+                } else {
+                    vars.iter().find(|p| p.0 == key).map(|p| p.1.to_string())
+                }
+            })
         };
         let db = (
             "DEMETER_DATABASE_URL",
@@ -147,5 +211,40 @@ mod tests {
             ])
             .is_err()
         );
+    }
+}
+
+#[cfg(test)]
+mod roles {
+    use super::*;
+    #[test]
+    fn worker_credentials_stay_out_of_api() {
+        let parse = |role: &str, provider: Option<&str>| {
+            Config::parse(|name| match name {
+                "DEMETER_ROLE" => Some(role.into()),
+                "DEMETER_OCR_PROVIDER" => provider.map(str::to_string),
+                "DEMETER_DATABASE_URL" => Some("postgresql://worker@127.0.0.1/new".into()),
+                "DEMETER_OCR_ROOT" => Some("/images".into()),
+                "DEMETER_OCR_SHARED" => Some("true".into()),
+                "DASHSCOPE_API_KEY" => {
+                    assert_eq!(role, "worker");
+                    Some("x".repeat(32))
+                }
+                "WECHAT_APP_ID" => {
+                    assert_eq!(role, "api");
+                    Some(format!("wx{}", "x".repeat(16)))
+                }
+                "WECHAT_APP_SECRET" => {
+                    assert_eq!(role, "api");
+                    Some("y".repeat(32))
+                }
+                _ => None,
+            })
+        };
+        assert!(parse("api", None).is_ok());
+        assert!(parse("worker", Some("qwen")).is_ok());
+        for provider in [None, Some("local"), Some("qwen,local")] {
+            assert!(parse("worker", provider).is_err());
+        }
     }
 }

@@ -1,5 +1,7 @@
 mod bills;
 mod input;
+mod ocr;
+use crate::ocr::storage::Storage;
 mod limit;
 mod output;
 mod problem;
@@ -31,6 +33,8 @@ const LOGOUT: &str = "/api/v1/auth/logout";
 #[derive(Clone)]
 struct App {
     pool: PgPool,
+    storage: Storage,
+    uploads: Arc<tokio::sync::Semaphore>,
     exchange: Arc<Exchange>,
     limits: Arc<Limits>,
 }
@@ -38,13 +42,19 @@ struct App {
 #[derive(Clone)]
 struct Trace(String);
 
-pub fn router(pool: PgPool, exchange: Exchange) -> Router {
+pub fn router(pool: PgPool, exchange: Exchange, storage: Storage) -> Router {
     let state = App {
         pool,
+        storage,
+        uploads: Arc::new(tokio::sync::Semaphore::new(4)),
         exchange: Arc::new(exchange),
         limits: Arc::default(),
     };
     Router::new()
+        .route("/api/v1/ocr/tasks", get(ocr::list).post(ocr::create))
+        .route("/api/v1/ocr/tasks/{id}", get(ocr::get))
+        .route("/api/v1/ocr/tasks/{id}/retry", post(ocr::retry))
+        .layer(axum::extract::DefaultBodyLimit::max(11 * 1024 * 1024))
         .route(LOGIN, post(login))
         .route(LOGOUT, post(logout))
         .route("/api/v1/users/me", get(profile))
@@ -93,7 +103,13 @@ async fn boundary(State(app): State<App>, req: Request, next: Next) -> Response 
         .to_owned();
     let may_have_body = req.headers().contains_key("transfer-encoding")
         || input::header(req.headers(), "content-length").is_some_and(|s| s != "0");
-    let prepared = prepare(&app, req, &id).await;
+    let upload = req.method() == Method::POST && path == "/api/v1/ocr/tasks";
+    let permit = upload.then(|| app.uploads.try_acquire());
+    let prepared = if matches!(permit, Some(Err(_))) {
+        Err(Error::Limited(1))
+    } else {
+        prepare(&app, req, &id, upload).await
+    };
     let close = may_have_body && prepared.is_err();
     let mut res = match prepared {
         Ok(req) => next.run(req).await,
@@ -134,7 +150,7 @@ async fn boundary(State(app): State<App>, req: Request, next: Next) -> Response 
     res
 }
 
-async fn prepare(app: &App, mut req: Request, id: &str) -> Result<Request> {
+async fn prepare(app: &App, mut req: Request, id: &str, upload: bool) -> Result<Request> {
     let ip = req
         .extensions()
         .get::<ConnectInfo<SocketAddr>>()
@@ -146,9 +162,10 @@ async fn prepare(app: &App, mut req: Request, id: &str) -> Result<Request> {
     if login {
         app.limits.check(Subject::Login(ip))?;
     }
+    let maximum = if upload { 11 * 1024 * 1024 } else { MAX_BODY };
     if input::header(req.headers(), "content-length")
         .and_then(|v| v.parse::<u64>().ok())
-        .is_some_and(|n| n > MAX_BODY as u64)
+        .is_some_and(|n| n > maximum as u64)
     {
         return Err(Error::BodyLimit);
     }
@@ -156,7 +173,7 @@ async fn prepare(app: &App, mut req: Request, id: &str) -> Result<Request> {
     let (parts, body) = req.into_parts();
     let bytes = tokio::time::timeout(
         std::time::Duration::from_secs(10),
-        axum::body::to_bytes(body, MAX_BODY),
+        axum::body::to_bytes(body, maximum),
     )
     .await
     .map_err(|_| Error::Malformed)?
@@ -186,6 +203,15 @@ async fn prepare(app: &App, mut req: Request, id: &str) -> Result<Request> {
             .into_inner();
         match actor {
             Some(actor) => {
+                if upload {
+                    app.limits
+                        .check(Subject::Upload(actor.user.tenant_id.clone(), actor.user.id))?;
+                } else if req.uri().path().starts_with("/api/v1/ocr/tasks/")
+                    && req.uri().path().ends_with("/retry")
+                {
+                    app.limits
+                        .check(Subject::Retry(actor.user.tenant_id.clone(), actor.user.id))?;
+                }
                 req.extensions_mut().insert(actor);
             }
             None if !logout => return Err(Error::Unauthorized("Authentication is required")),

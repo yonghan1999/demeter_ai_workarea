@@ -10,6 +10,8 @@ use std::{
 pub enum Subject {
     Login(IpAddr),
     Anonymous(IpAddr),
+    Upload(String, i64),
+    Retry(String, i64),
     Account(String, i64),
 }
 
@@ -27,10 +29,10 @@ impl Limits {
     }
 
     fn check_at(&self, subject: Subject, now: Instant) -> Result<()> {
-        let cost = if matches!(subject, Subject::Login(_)) {
-            6000
-        } else {
-            100
+        let cost = match subject {
+            Subject::Login(_) | Subject::Retry(..) => 6000,
+            Subject::Upload(..) => 3000,
+            _ => 100,
         };
         let mut map = self.0.lock().map_err(|_| Error::Internal)?;
         if map.len() >= 10000 && !map.contains_key(&subject) {

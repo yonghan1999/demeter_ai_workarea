@@ -90,29 +90,7 @@ pub fn id(raw: &str, name: &str) -> Result<i64> {
 pub fn page(uri: &Uri, payments: bool) -> Result<(Page, Sort, crate::billing::Filters)> {
     let Query(mut q) =
         Query::<HashMap<String, String>>::try_from_uri(uri).map_err(|_| Error::Malformed)?;
-    let mut int = |name: &str, default: i32| match q.remove(name) {
-        Some(v) if !v.is_empty() => v.parse().map_err(|_| Error::conversion(name, &v)),
-        _ => Ok(default),
-    };
-    let index = int("page", 0)?;
-    let size = int("size", if payments { 20 } else { 50 })?;
-    let mut errors = Vec::new();
-    for (field, n, min, max) in [("list.page", index, 0, 10000), ("list.size", size, 1, 100)] {
-        let message = if n < min {
-            format!("must be greater than or equal to {min}")
-        } else if n > max {
-            format!("must be less than or equal to {max}")
-        } else {
-            continue;
-        };
-        errors.push(Violation {
-            field: field.into(),
-            message,
-        });
-    }
-    if !errors.is_empty() {
-        return Err(Error::Parameters(errors));
-    }
+    let page = pagination(&mut q, if payments { 20 } else { 50 })?;
     let sort = if payments { None } else { q.remove("sort") };
     let filters = if payments {
         Default::default()
@@ -123,7 +101,7 @@ pub fn page(uri: &Uri, payments: bool) -> Result<(Page, Sort, crate::billing::Fi
         return Err(Error::rule("暂不支持该筛选条件"));
     }
     Ok((
-        Page { index, size },
+        page,
         Sort::parse(
             sort.as_deref()
                 .map(str::trim)
@@ -268,4 +246,31 @@ impl Reversal {
     pub fn reason(self) -> Result<String> {
         required(self.reason, 240)
     }
+}
+
+pub fn pagination(q: &mut HashMap<String, String>, default_size: i32) -> Result<Page> {
+    let mut int = |name: &str, default: i32| match q.remove(name) {
+        Some(v) if !v.is_empty() => v.parse().map_err(|_| Error::conversion(name, &v)),
+        _ => Ok(default),
+    };
+    let index = int("page", 0)?;
+    let size = int("size", default_size)?;
+    let mut errors = Vec::new();
+    for (field, n, min, max) in [("list.page", index, 0, 10000), ("list.size", size, 1, 100)] {
+        let message = if n < min {
+            format!("must be greater than or equal to {min}")
+        } else if n > max {
+            format!("must be less than or equal to {max}")
+        } else {
+            continue;
+        };
+        errors.push(Violation {
+            field: field.into(),
+            message,
+        });
+    }
+    if !errors.is_empty() {
+        return Err(Error::Parameters(errors));
+    }
+    Ok(Page { index, size })
 }

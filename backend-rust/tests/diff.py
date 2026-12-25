@@ -1,5 +1,9 @@
 """Compare two ephemeral loopback APIs using only generated fixtures."""
 import contextlib
+import uuid
+import threading
+import http.server
+import base64
 import datetime
 import decimal
 import http.client
@@ -65,16 +69,51 @@ def launch(cmd, work, listen, extra):
                 proc.kill()
 
 
+@contextlib.contextmanager
+def local_worker(work, status):
+    class Qwen(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_POST(self):
+            assert self.path == "/compatible-mode/v1/chat/completions"
+            payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            assert payload["model"] == "qwen3-vl-plus"
+            assert payload["messages"][1]["content"][1]["text"].endswith("字段说明")
+            self.send_response(429 if status == "failed" else 200)
+            self.end_headers()
+            with open(ROOT / "tests/candidates.json") as f:
+                body = dict(id="local", choices=[dict(message=dict(content=f.read()))])
+            self.wfile.write(json.dumps(body).encode())
+
+    with http.server.HTTPServer(("127.0.0.1", 0), Qwen) as server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        ops = port()
+        env = dict(DEMETER_ENV="development", DEMETER_ROLE="worker", DEMETER_OCR_PROVIDER="local",
+                   DEMETER_TEST_PORT=str(server.server_port), DEMETER_MANAGEMENT=f"127.0.0.1:{ops}",
+                   DEMETER_DATABASE_URL=os.environ["DEMETER_TEST_WORKER"],
+                   DEMETER_OCR_ROOT=os.environ["DEMETER_OCR_ROOT"])
+        try:
+            with launch([ROOT / "target/debug/demeter"], work, ops, env):
+                yield
+        finally:
+            server.shutdown()
+            thread.join()
+
+
 def main():
     subprocess.run(["cargo", "build", "--locked"], check=True)
     with tempfile.TemporaryDirectory(dir=ROOT / "target") as directory:
         work = Path(directory)
+        (work / "candidates.json").write_bytes((ROOT / "tests/candidates.json").read_bytes())
         java, rust, management = port(), port(), port()
         cfg = {"DEMETER_BIND": f"127.0.0.1:{rust}", "DEMETER_MANAGEMENT": f"127.0.0.1:{management}",
                "DEMETER_ENV": "development", "DEMETER_WECHAT": "fake",
+               "DEMETER_OCR_ROOT": os.environ["DEMETER_OCR_ROOT"],
                "DEMETER_DATABASE_URL": os.environ["DEMETER_DATABASE_URL"]}
         with launch(reference(work, java), work, java, {}), launch([ROOT / "target/debug/demeter"], work, rust, cfg):
-            compare(java, rust)
+            compare(java, rust, work)
             subprocess.run(["node", ROOT / "tests/client.cjs", str(rust)], check=True)
 
 
@@ -87,7 +126,9 @@ class Client:
         self.codes = {}
 
     def label(self, kind, value, save=None):
-        if kind != "tenant":
+        if kind == "ocr":
+            assert str(uuid.UUID(value)) == value
+        elif kind != "tenant":
             assert type(value) is int and value > 0
         else:
             assert isinstance(value, str) and value
@@ -117,6 +158,12 @@ class Client:
             self.tokens[step] = token
             self.stamp(obj, "expiresAt", step)
             self.normalize(obj["user"], save, step)
+        elif "attemptCount" in obj:
+            obj["id"] = self.label("ocr", obj["id"], save)
+            self.stamp(obj, "createdAt", obj["id"])
+            for field in ("updatedAt", "startedAt", "completedAt"):
+                phase = "reset" if step in ("ocr-retry", "ocr-same-key") else obj["status"]
+                self.stamp(obj, field, (obj["id"], phase))
         elif "tenantId" in obj:
             for key, kind in (("id", "user"), ("tenantId", "tenant")):
                 obj[key] = self.label(kind, obj[key], save)
@@ -160,7 +207,9 @@ class Client:
         conn = http.client.HTTPConnection("127.0.0.1", self.listen, timeout=12)
         if isinstance(data, dict) and "ids" in data:
             data = dict(data, ids=[lookup[x] for x in data["ids"]])
-        raw = data if isinstance(data, str) else json.dumps(data) if data is not None else None
+        if isinstance(data, bytes):
+            headers["Content-Type"] = "multipart/form-data; boundary=demo"
+        raw = data if isinstance(data, (str, bytes)) else json.dumps(data) if data is not None else None
         conn.request(method, path, raw, headers)
         res = conn.getresponse()
         payload = res.read()
@@ -182,7 +231,7 @@ class Client:
                     obj["detail"] = re.sub(rf"(?i)({kind} ){value}\b", rf"\g<1>{name}", obj["detail"])
                     if kind == "bill" and "Bills do not exist" in obj["detail"]:
                         obj["detail"] = re.sub(rf"\b{value}\b", name, obj["detail"])
-        if status == 201:
+        if status in (201, 202):
             assert res.getheader("Location") == f"{path}/{obj['id']}"
         else:
             assert res.getheader("Location") is None
@@ -190,12 +239,14 @@ class Client:
         return self.normalize(obj, save, step)
 
 
-def compare(java, rust):
+def compare(java, rust, work):
     clients = [Client(java), Client(rust)]
     seen = set()
     differences = []
 
     def check(step, method, path, status, data=None, actor="alice", key=None, etag=None, save=None):
+        if step.startswith("ocr-") and actor == "alice":
+            actor = "uploader"
         assert step not in seen
         seen.add(step)
         left, right = [c.request(step, method, path, status, data, actor, key, etag, save) for c in clients]
@@ -325,6 +376,53 @@ def compare(java, rust):
     check("restore-retry", "POST", one+"/restore", 200, reason, key="restore")
     check("restore-active", "POST", one+"/restore", 409, reason, key="restore2")
     check("after-restore", "GET", bills, 200)
+    check("uploader", "POST", login, 200, {"code":"uploader"}, None, save="u3")
+    tasks = "/ocr/tasks"
+    task = tasks+"/{t1}"
+    retry = task+"/retry"
+    png = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
+
+    def upload(hint=" 字段说明 ", content=png):
+        return (b'--demo\r\nContent-Disposition: form-data; name="image"; filename="ledger.png"\r\n'
+                b'Content-Type: image/png\r\n\r\n' + content +
+                b'\r\n--demo\r\nContent-Disposition: form-data; name="recognitionHint"\r\n\r\n'
+                + hint.encode() + b'\r\n--demo--\r\n')
+
+    check("ocr-invalid", "POST", tasks, 400, upload(content=b"bad"), key="upload")
+    check("ocr-hint-max", "POST", tasks, 400, upload("x"*501), key="upload")
+    check("ocr-create", "POST", tasks, 202, upload(), key="upload", save="t1")
+    check("ocr-duplicate", "POST", tasks, 202, upload("字段说明"), key="upload")
+    check("ocr-conflict", "POST", tasks, 409, upload("另一说明"), key="upload")
+    check("ocr-pending", "GET", task, 200)
+    check("ocr-other", "GET", task, 404, actor="bob")
+    check("ocr-other-list", "GET", tasks, 200, actor="bob")
+    check("ocr-list", "GET", tasks+"?page=0&size=100", 200)
+    check("ocr-early", "POST", retry, 400, key="retry")
+    check("ocr-foreign", "POST", retry, 404, actor="bob", key="retry")
+    check("ocr-id", "GET", tasks+"/bad", 400)
+
+    def process(status):
+        # The reference has its worker disabled. Drive the domain state transitions
+        # in the isolated H2 process and exercise the real Rust worker against loopback.
+        (work / status).touch()
+        with local_worker(work, status):
+            for _ in range(140):
+                if (work / (status+".done")).exists() and clients[1].request(
+                        "poll-"+status, "GET", task, 200, None, "uploader", None, None, None)["status"] == status:
+                    return
+                time.sleep(0.1)
+            raise AssertionError("worker transition timed out")
+
+    process("failed")
+    check("ocr-failed", "GET", task, 200)
+    check("ocr-filter-lowercase", "GET", tasks+"?status=failed", 400)
+    check("ocr-filter", "GET", tasks+"?status=FAILED", 200)
+    check("ocr-retry", "POST", retry, 200, key="retry")
+    check("ocr-same-key", "POST", retry, 200, key="retry")
+    process("succeeded")
+    check("ocr-detail", "GET", task, 200)
+    check("ocr-summary", "GET", tasks, 200)
+    check("ocr-replayed", "POST", retry, 200, key="retry")
     check("renew", "POST", login, 200, {"code": "alice"}, None)
     check("same-user", "GET", "/users/me", 200, actor="renew")
     check("logout", "POST", "/auth/logout", 200)

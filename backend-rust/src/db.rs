@@ -1,3 +1,4 @@
+use crate::config::Kind;
 use crate::{
     error::{Error, Result},
     identity::Actor,
@@ -9,7 +10,7 @@ use sqlx::{
 };
 use std::time::Duration;
 
-pub async fn connect(options: PgConnectOptions) -> Result<PgPool> {
+pub async fn connect(options: PgConnectOptions, kind: Kind) -> Result<PgPool> {
     let options = options
         .disable_statement_logging()
         .application_name("demeter")
@@ -24,14 +25,13 @@ pub async fn connect(options: PgConnectOptions) -> Result<PgPool> {
         .acquire_timeout(Duration::from_secs(4))
         .connect_with(options)
         .await?;
-    ready(&db).await?;
+    ready(&db, kind).await?;
     Ok(db)
 }
 
-pub async fn ready(pool: &PgPool) -> Result<()> {
+pub async fn ready(pool: &PgPool, kind: Kind) -> Result<()> {
     let safe: bool = sqlx::query_scalar(
         "SELECT current_setting('server_version_num')::int >= 160000
-          AND pg_has_role(current_user,'demeter_app','USAGE')
           AND NOT EXISTS (SELECT FROM pg_roles WHERE rolname=current_user
                           AND (rolsuper OR rolcreaterole OR rolcreatedb OR rolbypassrls OR rolreplication))
           AND NOT pg_has_role(current_user,(SELECT nspowner FROM pg_namespace WHERE nspname='demeter'),'SET')
@@ -43,6 +43,27 @@ pub async fn ready(pool: &PgPool) -> Result<()> {
           AND NOT EXISTS (
               SELECT FROM unnest(ARRAY['payments','reversals','audit_events','commands']) t
               WHERE has_any_column_privilege(t,'UPDATE'))
+          AND has_table_privilege('ocr_tasks','SELECT')
+          AND NOT has_table_privilege('ocr_tasks','DELETE,TRUNCATE')"
+          ).fetch_one(pool).await?;
+    if !safe {
+        return Err(Error::Internal);
+    }
+    let check = match kind {
+        Kind::Worker => {
+            "SELECT pg_has_role(current_user,'demeter_worker','USAGE')
+          AND NOT pg_has_role(current_user,'demeter_app','SET')
+          AND NOT has_any_column_privilege('sessions','SELECT')
+          AND NOT has_any_column_privilege('payments','INSERT')
+          AND NOT has_any_column_privilege('bills','UPDATE')
+          AND has_column_privilege('ocr_tasks','result','UPDATE')
+          AND has_column_privilege('ocr_tasks','lease_until','UPDATE')"
+        }
+        Kind::Api => {
+            "SELECT pg_has_role(current_user,'demeter_app','USAGE')
+          AND NOT pg_has_role(current_user,'demeter_worker','SET')
+          AND NOT has_column_privilege('ocr_tasks','result','UPDATE')
+          AND has_column_privilege('ocr_tasks','hint','INSERT')
           AND has_column_privilege('bills','version','UPDATE')
           AND has_column_privilege('bills','deleted_at','UPDATE')
           AND has_column_privilege('accounts','display_name','UPDATE')
@@ -54,8 +75,10 @@ pub async fn ready(pool: &PgPool) -> Result<()> {
                                        'payments','reversals','commands','audit_events']) t
               WHERE NOT has_any_column_privilege(t,'INSERT')
                  OR (t <> 'audit_events' AND NOT has_table_privilege(t,'SELECT'))
-                 OR has_table_privilege(t,'DELETE,TRUNCATE'))",
-    ).fetch_one(pool).await?;
+                 OR has_table_privilege(t,'DELETE,TRUNCATE'))"
+        }
+    };
+    let safe: bool = sqlx::query_scalar(check).fetch_one(pool).await?;
     safe.then_some(()).ok_or(Error::Internal)
 }
 
