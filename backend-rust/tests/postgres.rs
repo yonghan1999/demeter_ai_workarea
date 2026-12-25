@@ -190,12 +190,12 @@ async fn grants_schema_and_http_boundaries() {
         .await
         .unwrap();
     let version: String = sqlx::query_scalar(
-        "SELECT version FROM flyway_schema_history WHERE success AND version IS NOT NULL",
+        "SELECT version FROM flyway_schema_history WHERE success AND version IS NOT NULL ORDER BY installed_rank DESC LIMIT 1",
     )
     .fetch_one(&app.db)
     .await
     .unwrap();
-    assert_eq!(version, "1");
+    assert_eq!(version, "2");
     for sql in [
         "CREATE TABLE demeter.forbidden (n int)",
         "SELECT * FROM flyway_schema_history",
@@ -230,7 +230,7 @@ async fn grants_schema_and_http_boundaries() {
     assert_eq!(app.client.get(&ready).send().await.unwrap().status(), 200);
     let auth = app.token("limits").await;
     let path = "/bills";
-    send(app.get(&auth, "/bills?status=paid"), 400).await;
+    send(app.get(&auth, "/bills?status=paid"), 200).await;
     send(app.get(&auth, "/bills?page=10001"), 400).await;
     send(app.get(&auth, "/bills?size=0"), 400).await;
     send(app.get(&auth, "/bills?sort=amount,drop"), 400).await;
@@ -682,4 +682,102 @@ async fn exact_decimal_http_and_concurrent_reversals() {
     .await
     .unwrap();
     assert_eq!(rows, (1, 1));
+}
+
+#[tokio::test]
+#[ignore = "requires scripts/sandbox.sh test"]
+async fn logout_while_payment_waits_prevents_commit() {
+    let app = Server::new().await;
+    let t = app.token("waiting").await;
+    let id = app.create(&t, "bill").await;
+    let mut blocker = app.db.begin().await.unwrap();
+    sqlx::query("SELECT FROM bills WHERE id=$1 FOR UPDATE")
+        .bind(id)
+        .execute(&mut *blocker)
+        .await
+        .unwrap();
+    let pending = tokio::spawn(app.payment(&t, id, "delayed", "30").send());
+    wait_for_blocked(&app.db, 1).await;
+    send(app.post(&t, "/auth/logout", "logout", &json!({})), 200).await;
+    blocker.commit().await.unwrap();
+    read(pending.await.unwrap().unwrap(), 401).await;
+    totals(&app, &app.token("waiting").await, id, 0).await;
+}
+
+#[tokio::test]
+#[ignore = "requires scripts/sandbox.sh test"]
+async fn batch_is_atomic_and_replays_after_ordered_lock_wait() {
+    let app = Server::new().await;
+    let a = app.token("batch-a").await;
+    let b = app.token("batch-b").await;
+    let x = app.create(&a, "one").await;
+    let y = app.create(&a, "two").await;
+    let z = app.create(&b, "one").await;
+    let lock = format!("SELECT FROM bills WHERE id={x} FOR UPDATE");
+    let (first, second) = compete(
+        &app,
+        &lock,
+        app.edit(&a, x, "draft", 0, &bill()),
+        app.edit(&a, x, "other", 0, &bill()),
+    )
+    .await;
+    let draft = read(first, 200).await;
+    assert_eq!(read(second, 409).await["code"], "RESOURCE_CONFLICT");
+    let batch = |ids: Vec<i64>| app.post(&a, "/bills/batch-delete", "del", &json!({"ids":ids}));
+    send(batch(vec![x, z, y]), 404).await;
+    assert_eq!(send(app.get(&a, &format!("/bills/{x}")), 200).await, draft);
+    let (first, second) = compete(&app, &lock, batch(vec![y, x, y]), batch(vec![x, y])).await;
+    let deleted = read(first, 200).await;
+    assert_eq!(deleted["ids"], json!([x, y]));
+    assert_eq!(deleted, read(second, 200).await);
+    assert_eq!(send(app.get(&a, "/bills"), 200).await["totalElements"], 0);
+    let restored = send(
+        app.post(
+            &a,
+            &format!("/bills/{x}/restore"),
+            "undo",
+            &json!({"reason":"误删"}),
+        ),
+        200,
+    )
+    .await;
+    assert_eq!(restored["version"], 3);
+    assert_eq!(send(app.edit(&a, x, "draft", 0, &bill()), 200).await, draft);
+    assert_eq!(send(batch(vec![x, y]), 200).await, deleted);
+    assert_eq!(
+        send(app.get(&a, &format!("/bills/{x}")), 200).await,
+        restored
+    );
+    let n:i64=sqlx::query_scalar("SELECT count(*) FROM audit_events WHERE resource_id=$1 AND action IN ('BILLS_BATCH_DELETED','BILL_RESTORED','BILL_UPDATED')").bind(x).fetch_one(&app.db).await.unwrap();
+    assert_eq!(n, 3);
+}
+
+#[tokio::test]
+#[ignore = "requires scripts/sandbox.sh test"]
+async fn local_midnight_does_not_split_transport_date_or_multiply_tags() {
+    let app = Server::new().await;
+    let token = app.token("midnight").await;
+    let mut data = bill();
+    data["tags"] = json!(["夜", "夜", "夜班"]);
+    let mut ids = vec![];
+    for key in ["first", "second", "third"] {
+        let saved = send(app.post(&token, "/bills", key, &data), 201).await;
+        assert_eq!(saved["tags"].as_array().unwrap().len(), 2);
+        ids.push(saved["id"].as_i64().unwrap());
+    }
+    sqlx::query("UPDATE bills SET created_at='2025-01-02T15:59:59Z'::timestamptz + (id-$1)*interval '2 seconds' WHERE id=ANY($2)").bind(ids[0]).bind(&ids).execute(&app.db).await.unwrap();
+    let mut exported = vec![];
+    for page in 0..2 {
+        let p=send(app.get(&token,&format!("/bills?startDate=2025-01-02&endDate=2025-01-02&keyword=%E5%A4%9C&sort=date,desc&size=2&page={page}")),200).await;
+        assert_eq!(p["totalElements"], 3);
+        exported.extend(
+            p["content"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|b| b["id"].as_i64().unwrap()),
+        );
+    }
+    ids.reverse();
+    assert_eq!(ids, exported);
 }

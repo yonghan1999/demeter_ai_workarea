@@ -1,11 +1,14 @@
+mod lifecycle;
 mod money;
 mod query;
+pub mod search;
+pub use lifecycle::Deletion;
 mod write;
 
 use crate::error::{Error, Result};
 use chrono::{DateTime, NaiveDate, Utc};
 pub use money::Money;
-pub use query::{get, list_bills, list_payments};
+pub use query::{Filters, get, list_bills, list_payments};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 pub use write::{Outcome, execute};
@@ -59,6 +62,11 @@ pub struct Receipt {
 #[derive(Serialize)]
 pub enum Command {
     Create(Fields),
+    Delete(Deletion),
+    Restore {
+        bill: i64,
+        reason: String,
+    },
     Update {
         bill: i64,
         version: i64,
@@ -79,6 +87,8 @@ impl Command {
     fn action(&self) -> &'static str {
         match self {
             Self::Create(_) => "BILL_CREATED",
+            Self::Delete(cmd) => cmd.action(),
+            Self::Restore { .. } => "BILL_RESTORED",
             Self::Update { .. } => "BILL_UPDATED",
             Self::Pay { .. } => "PAYMENT_RECORDED",
             Self::Reverse { .. } => "PAYMENT_REVERSED",
@@ -87,7 +97,8 @@ impl Command {
 
     fn bill_id(&self) -> Option<i64> {
         match self {
-            Self::Create(_) => None,
+            Self::Create(_) | Self::Delete(_) => None,
+            Self::Restore { bill, .. } => Some(*bill),
             Self::Update { bill, .. } | Self::Pay { bill, .. } | Self::Reverse { bill, .. } => {
                 Some(*bill)
             }

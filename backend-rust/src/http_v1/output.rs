@@ -54,8 +54,13 @@ pub fn detail(b: &Bill) -> Result<Response> {
 }
 
 pub fn outcome(result: Outcome, created: bool) -> Result<Response> {
-    let b = &result.bill;
-    let (mut response, location) = match &result.payment {
+    let (b, p) = match &result {
+        Outcome::Deleted(ids) => {
+            return Ok(Json(json!({"ok":true,"count":ids.len(),"ids":ids})).into_response());
+        }
+        Outcome::Saved(b, p) => (b, p),
+    };
+    let (mut response, location) = match p {
         Some(p) => (
             Json(payment(p, b)?).into_response(),
             format!("/api/v1/bills/{}/payments/{}", b.id, p.id),

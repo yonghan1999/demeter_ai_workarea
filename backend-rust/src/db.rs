@@ -44,6 +44,10 @@ pub async fn ready(pool: &PgPool) -> Result<()> {
               SELECT FROM unnest(ARRAY['payments','reversals','audit_events','commands']) t
               WHERE has_any_column_privilege(t,'UPDATE'))
           AND has_column_privilege('bills','version','UPDATE')
+          AND has_column_privilege('bills','deleted_at','UPDATE')
+          AND has_column_privilege('accounts','display_name','UPDATE')
+          AND NOT has_any_column_privilege('tenants','UPDATE')
+          AND NOT has_column_privilege('accounts','active','UPDATE')
           AND has_column_privilege('sessions','revoked_at','UPDATE')
           AND NOT EXISTS (
               SELECT FROM unnest(ARRAY['tenants','accounts','bill_sequences','sessions','bills',

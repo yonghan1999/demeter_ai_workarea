@@ -10,9 +10,14 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 use sqlx::{PgConnection, PgPool, types::Json};
 
-pub struct Outcome {
-    pub bill: Bill,
-    pub payment: Option<Payment>,
+pub enum Outcome {
+    Saved(Box<Bill>, Option<Box<Payment>>),
+    Deleted(Vec<i64>),
+}
+impl Outcome {
+    fn saved(bill: Bill, payment: Option<Payment>) -> Self {
+        Self::Saved(Box::new(bill), payment.map(Box::new))
+    }
 }
 
 struct Request<'a> {
@@ -37,7 +42,7 @@ pub async fn execute(pool: &PgPool, actor: &Actor, key: &str, command: Command) 
         .into_inner();
     let mut tx = db::write(pool).await?;
     // A fast replay never consumes a sequence number. Recheck after locking.
-    if let Command::Create(_) = command
+    if !matches!(command, Command::Pay { .. } | Command::Reverse { .. })
         && let Some(result) = request.replay(&mut tx).await?
     {
         tx.commit().await?;
@@ -45,6 +50,8 @@ pub async fn execute(pool: &PgPool, actor: &Actor, key: &str, command: Command) 
     }
     let replay = BusinessChainExecutor::start(())
         .run(async |()| request.lock(&mut tx).await)
+        .await?
+        .run(async |()| actor.authorize_write(&mut tx).await)
         .await?
         .run(async |()| request.replay(&mut tx).await)
         .await?
@@ -91,10 +98,13 @@ impl Request<'_> {
     }
 
     async fn lock(&self, conn: &mut PgConnection) -> Result<()> {
+        if let Command::Delete(cmd) = self.command {
+            return cmd.lock(conn, self.tenant()).await;
+        }
         if let Some(id) = self.command.bill_id() {
-            sqlx::query("SELECT id FROM bills WHERE tenant_id=$1 AND id=$2 FOR UPDATE")
+            sqlx::query("SELECT id FROM bills WHERE tenant_id=$1 AND id=$2 AND ($3 OR deleted_at IS NULL) FOR UPDATE")
                 .bind(self.tenant())
-                .bind(id)
+                .bind(id).bind(matches!(self.command,Command::Restore{..}))
                 .fetch_optional(conn)
                 .await?
                 .ok_or_else(|| Error::bill(id))?;
@@ -138,18 +148,33 @@ impl Request<'_> {
                 _ => "The Idempotency-Key was already used for a different request",
             }));
         }
+        if let Command::Delete(cmd) = self.command {
+            return Ok(Some(Outcome::Deleted(cmd.ids())));
+        }
         let bill = match previous.edit_response {
             Some(Json(snapshot)) => snapshot,
-            None => query::bill(conn, self.tenant(), previous.bill_id).await?,
+            None => match query::bill(conn, self.tenant(), previous.bill_id).await {
+                Err(Error::NotFound(_)) if matches!(self.command, Command::Create(_)) => {
+                    return Err(Error::Conflict(
+                        "The bill created by this Idempotency-Key has been deleted",
+                    ));
+                }
+                result => result?,
+            },
         };
         let payment = match previous.payment_id {
             Some(id) => Some(query::payment(conn, self.tenant(), bill.id, id).await?),
             None => None,
         };
-        Ok(Some(Outcome { bill, payment }))
+        Ok(Some(Outcome::saved(bill, payment)))
     }
 
     async fn check_rules(&self, conn: &mut PgConnection) -> Result<()> {
+        match self.command {
+            Command::Delete(cmd) => return cmd.check(conn, self.tenant()).await,
+            Command::Restore { .. } => return Ok(()),
+            _ => {}
+        }
         let Some(id) = self.command.bill_id() else {
             return Ok(());
         };
@@ -175,13 +200,21 @@ impl Request<'_> {
                 bill.paid.remaining(row.amount_cents)?;
                 Ok(())
             }
-            Command::Create(_) => unreachable!(),
+            Command::Create(_) | Command::Restore { .. } | Command::Delete(_) => unreachable!(),
         }
     }
 
     async fn persist(&self, conn: &mut PgConnection) -> Result<Outcome> {
         let user = self.actor.user.id;
         let (bill_id, payment_id) = match self.command {
+            Command::Delete(cmd) => {
+                cmd.apply(conn, self.actor).await?;
+                return Ok(Outcome::Deleted(cmd.ids()));
+            }
+            Command::Restore { bill, .. } => {
+                super::lifecycle::restore(conn, self.actor, *bill).await?;
+                (*bill, None)
+            }
             Command::Create(fields) => (self.save_bill(conn, None, fields).await?, None),
             Command::Update { bill, fields, .. } => {
                 (self.save_bill(conn, Some(*bill), fields).await?, None)
@@ -238,7 +271,7 @@ impl Request<'_> {
             None
         };
         let bill = query::bill(conn, self.tenant(), bill_id).await?;
-        Ok(Outcome { bill, payment })
+        Ok(Outcome::saved(bill, payment))
     }
 
     async fn save_bill(
@@ -284,7 +317,20 @@ impl Request<'_> {
     }
 
     async fn record(&self, conn: &mut PgConnection, result: &Outcome) -> Result<bool> {
-        let snapshot = matches!(self.command, Command::Update { .. }).then_some(Json(&result.bill));
+        let (bill_id, payment_id, snapshot) = match result {
+            // The first sorted ID is the FK anchor. The complete ID set is
+            // covered by the fingerprint and retained in the batch audit.
+            Outcome::Deleted(ids) => (ids[0], None, None),
+            Outcome::Saved(bill, payment) => (
+                bill.id,
+                payment.as_ref().map(|p| p.id),
+                matches!(
+                    self.command,
+                    Command::Update { .. } | Command::Restore { .. }
+                )
+                .then_some(Json(bill)),
+            ),
+        };
         let inserted = sqlx::query(
             "INSERT INTO commands
             (tenant_id,operation,command_key,fingerprint,bill_id,payment_id,edit_response)
@@ -294,8 +340,8 @@ impl Request<'_> {
         .bind(self.command.action())
         .bind(self.key)
         .bind(&self.fingerprint)
-        .bind(result.bill.id)
-        .bind(result.payment.as_ref().map(|p| p.id))
+        .bind(bill_id)
+        .bind(payment_id)
         .bind(snapshot)
         .execute(conn)
         .await?;
@@ -303,14 +349,21 @@ impl Request<'_> {
     }
 
     async fn audit(&self, conn: &mut PgConnection, result: &Outcome) -> Result<()> {
-        let bill = &result.bill;
-        let (id, details) = match &result.payment {
-            Some(p) => (
+        let (id, details) = match (self.command, result) {
+            (Command::Delete(cmd), Outcome::Deleted(ids)) => {
+                (ids[0], json!({"ids":ids,"reason":cmd.reason}))
+            }
+            (Command::Restore { reason, .. }, Outcome::Saved(bill, _)) => {
+                (bill.id, json!({"reason":reason,"version":bill.version}))
+            }
+            (_, Outcome::Saved(bill, Some(p))) => (
                 p.id,
-                json!({"billId":bill.id,"amount":p.amount_cents.number(),"method":p.method,
-                "version":bill.version}),
+                json!({"billId":bill.id,"amount":p.amount_cents.number(),"method":p.method,"version":bill.version}),
             ),
-            None => (bill.id, json!({"code":bill.code,"version":bill.version})),
+            (_, Outcome::Saved(bill, None)) => {
+                (bill.id, json!({"code":bill.code,"version":bill.version}))
+            }
+            _ => return Err(Error::Internal),
         };
         db::audit(conn, self.actor, self.command.action(), id, details).await
     }

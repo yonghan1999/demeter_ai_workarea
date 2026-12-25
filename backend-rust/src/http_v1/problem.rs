@@ -23,6 +23,11 @@ pub fn problem(error: Error, path: &str, id: &str) -> Response {
         Invalid => (400, "", "Invalid request content.".into()),
         Conversion(detail) => (400, "", detail.clone()),
         Malformed => (400, "", "Failed to read request".into()),
+        MissingKeyword => (
+            400,
+            "",
+            "Required parameter 'keyword' is not present.".into(),
+        ),
         Missing(name) => (400, "", format!("Required header '{name}' is not present.")),
         Method(method) => (405, "", format!("Method '{method}' is not supported.")),
         MediaType(mime) => (415, "", format!("Content-Type '{mime}' is not supported.")),

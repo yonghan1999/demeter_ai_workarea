@@ -70,7 +70,7 @@ pub fn version(headers: &HeaderMap) -> Result<i64> {
         .ok_or_else(|| Error::rule("If-Match 必须是有效的资源版本"))
 }
 
-fn param(field: String, message: &str) -> Error {
+pub(super) fn param(field: String, message: &str) -> Error {
     Error::Parameters(vec![Violation {
         field,
         message: message.to_owned(),
@@ -87,7 +87,7 @@ pub fn id(raw: &str, name: &str) -> Result<i64> {
     Ok(id)
 }
 
-pub fn page(uri: &Uri, payments: bool) -> Result<(Page, Sort)> {
+pub fn page(uri: &Uri, payments: bool) -> Result<(Page, Sort, crate::billing::Filters)> {
     let Query(mut q) =
         Query::<HashMap<String, String>>::try_from_uri(uri).map_err(|_| Error::Malformed)?;
     let mut int = |name: &str, default: i32| match q.remove(name) {
@@ -114,6 +114,11 @@ pub fn page(uri: &Uri, payments: bool) -> Result<(Page, Sort)> {
         return Err(Error::Parameters(errors));
     }
     let sort = if payments { None } else { q.remove("sort") };
+    let filters = if payments {
+        Default::default()
+    } else {
+        super::bills::filters(&mut q)?
+    };
     if !q.is_empty() {
         return Err(Error::rule("暂不支持该筛选条件"));
     }
@@ -125,6 +130,7 @@ pub fn page(uri: &Uri, payments: bool) -> Result<(Page, Sort)> {
                 .filter(|v| !v.is_empty())
                 .unwrap_or("date,desc"),
         )?,
+        filters,
     ))
 }
 
@@ -188,7 +194,7 @@ pub struct Reversal {
     reason: Option<String>,
 }
 
-fn text(value: Option<String>, max: usize) -> Result<Option<String>> {
+pub(super) fn text(value: Option<String>, max: usize) -> Result<Option<String>> {
     if value
         .as_ref()
         .is_some_and(|s| s.encode_utf16().count() > max || s.contains('\0'))
@@ -198,7 +204,7 @@ fn text(value: Option<String>, max: usize) -> Result<Option<String>> {
     Ok(value.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()))
 }
 
-fn required(value: Option<String>, max: usize) -> Result<String> {
+pub(super) fn required(value: Option<String>, max: usize) -> Result<String> {
     text(value, max)?.ok_or(Error::Invalid)
 }
 

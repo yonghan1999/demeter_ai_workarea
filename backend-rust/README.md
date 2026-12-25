@@ -1,4 +1,4 @@
-# Demeter Rust 第一期
+# Demeter Rust 单体 · 2A
 
 一个 Cargo 包，业务进程为 `demeter`。仅依赖独立 PostgreSQL 和微信换码服务。仓库中的 Java 仅用于协议对照。此阶段不连接原 MySQL，不导入存量数据或旧会话，不切换入口。
 
@@ -49,13 +49,20 @@ PY
 
 ## 接口与协议
 
-统一前缀 `/api/v1`。JSON 请求使用 `Content-Type: application/json`。登录后携带 `Authorization: Bearer …`。以下四个账务写操作均要求 `Idempotency-Key`，同一租户、同一操作下重试必须复用首次的键和请求。
+统一前缀 `/api/v1`。JSON 请求使用 `Content-Type: application/json`。登录后携带 `Authorization: Bearer …`。以下账务写操作均要求 `Idempotency-Key`，同一租户、同一操作下重试必须复用首次的键和请求。
 
 | 方法 | 路径 | 行为 |
 | --- | --- | --- |
 | POST | `/auth/wechat/login` | 接收 code 和可选 displayName，返回 accessToken、tokenType、expiresAt 和 user |
 | POST | `/auth/logout` | 撤销当前会话，重复注销返回 ok |
 | GET | `/users/me` | 返回数字 id、字符串 tenantId 和 displayName |
+| PUT | `/users/me/nickname` | displayName 去首尾空格，1–120 个 UTF-16 单元，未变化时不重复审计 |
+| DELETE | `/bills/{id}` | 可选查询参数 reason，软删除 |
+| POST | `/bills/batch-delete` | ids 最多 100 个，可选 reason，整批提交 |
+| POST | `/bills/{id}/restore` | reason 必填，恢复已删除账单 |
+| GET | `/bills/shipper-suggestions` | 可选 keyword，limit 默认 3 |
+| GET | `/bills/search-suggestions` | keyword 必填，先托运人后路线，limit 默认 6 |
+| POST | `/bills/resolve-shipper` | 传 name，返回 value 和 exists，无写入 |
 | POST | `/bills` | 仅建未收款账单，201、Location、ETag |
 | GET | `/bills` | 默认 page=0、size=50、sort=date,desc，支持小程序 size=100 |
 | GET | `/bills/{id}` | 账单、实时余额、状态与 ETag |
@@ -64,7 +71,7 @@ PY
 | GET | `/bills/{billId}/payments` | 默认 page=0、size=20，包含已冲正的原流水 |
 | POST | `/bills/{billId}/payments/{paymentId}/reversal` | reason 必填，一笔流水最多冲正一次 |
 
-- 页码 0–10000，每页 1–100。账单可按 date、createdAt、updatedAt、amount、shipper、code 升降序排列。流水按 paidAt 降序，两类列表用 id 降序打破平局。完整筛选与建议留待二期。传入 keyword、status、tag 等未实现参数返回 400，避免误用全量数据。
+- 页码 0–10000，每页 1–100。账单可按 date、createdAt、updatedAt、amount、shipper、code 升降序排列。流水按 paidAt 降序，两类列表用 id 降序打破平局。支持 keyword、code、shipper、status、tag、startDate、endDate 的交集。按运输日期含首尾，关键字含路线与标签，列表中 % 和 _ 按字面匹配。总数与分页共用筛选条件。
 - 金额请求范围为 0.01–99999999.99 元，最多两位小数。Rust 以 `Money(i64)` 和 PostgreSQL bigint 保存分，直接解析十进制原文，HTTP 返回元的 JSON 数字。付款方式为 cash、bank_transfer、wechat、alipay、other。账单编号按 UTC+8 当日和租户序列生成。
 - 返回 `X-Request-Id`、`Cache-Control: no-store`、`Pragma: no-cache`。错误为 `application/problem+json`。实测旧服务的请求体校验、缺必填头、解析及部分协议错误使用 `about:blank`，请求 ID 在头中。业务与安全错误还提供 code 和 requestId。缺版本返回 428，过期版本或键冲突为 409 RESOURCE_CONFLICT，锁竞争为 409 CONCURRENT_OPERATION。后者应复用原命令重试。429 携带 Retry-After 秒数。
 - 非法或过期令牌访问受保护接口返回 401。小程序静默续期后须确认 id 和 tenantId 一致再重试。跨租户资源返回 404。不能直接设收款状态，也不能将金额调低到已收金额以下。
@@ -76,6 +83,8 @@ PY
 - 建单先查键，再锁当前租户的 bill_sequences 行并复查。编辑、收款和冲正使用 READ COMMITTED 锁定租户账单行，拿锁后通过独立语句读取未冲正流水的合计。余额和状态随读计算。分页在只读 REPEATABLE READ 事务中取得一致的总数和内容。
 - 完整规范化命令包含目标 ID、编辑版本、去重排序后的标签、可选时间、备注等。指纹覆盖命令的稳定序列化，服务端生成的时间和令牌不参与。后续修改指纹格式或编辑快照结构时需要兼容旧记录。跨账单并发撞键时回滚失败方的全部写入，重新读取胜方记录再比较。
 - 编辑重试返回当时的账单快照和 ETag。建单重试返回当前账单。收款及冲正重试返回当前流水和当前账单余额。命中重放时不会再次生成流水、版本或审计。业务进程对收款、冲正、命令和审计无更新或删除权限。
+
+- 批量删除对 ID 去重后升序锁行，缺失或越权时整批回滚。软删保留建单键，删除后重试建单返回冲突，恢复后可重放。恢复重试返回原快照。写入在拿到锁后复核会话并持共享锁至提交。unicode-normalization 随程序静态编译，提供 NFKC 全半角标准化，无额外服务。
 
 ## 独立数据库与迁移
 
@@ -149,7 +158,7 @@ git diff --check
 - `scripts/sandbox.sh test` 使用真实 PostgreSQL 和实际 HTTP 进程。验证权限与就绪状态、身份绑定与会话、租户隔离、精度、版本、重放、冲正、限流和回滚。一个连接持锁并通过 pg_locks 观察两个独立请求都在等待，再释放锁。覆盖 100 元账单上两笔 70 元、同键 30 元、同键 30 与 30.01 元、跨账单撞键和并发冲正。故意让最终审计失败检查回滚，另有丢弃成功响应再重启进程的测试。
 - `scripts/sandbox.sh migration` 在新库执行迁移、校验、重复迁移，并确认改变临时副本的校验和会被拒绝。
 - `scripts/reference.sh` 从 Git HEAD 的 backend 导出临时构建目录，使用 JDK 17 和 Maven Wrapper 打包 Java 服务，未修改原目录。默认查找 Maven 本地仓库的 H2 2.3.232，非默认路径可设置 H2_JAR。缓存已齐时可传 `--offline`。已有同版本 Java 构建产物时可直接执行 `scripts/sandbox.sh diff`。Java 使用 test 配置、内存 H2 和测试换码，Rust 仍使用真实 PostgreSQL。两套实例仅监听回环地址。
-- `tests/diff.py` 逐请求比较 64 个合成场景。动态映射用户、租户、账单、流水和会话，校验时间关联、字段类型、空值省略、状态码、错误文案、Location、ETag、请求追踪和禁缓存。覆盖登录及续期、建单、分页、编辑、收款、冲正、跨租户、重放、退出和错误分支。H2 对照只说明 Java HTTP 行为，不能验证数据库锁。
-- 本次仓库与附件缺少 `docs/RUST_MONOLITH_MIGRATION.md`、`docs/samples/rust-api-baseline.json` 和 `docs/samples/rust-ledger-prototype.sql`。无法逐条核对设计文本、原型或回放原 1–52 步。已按需求中给出的第 25、26、29 步语义分别验证旧编辑快照、原创建的当前实体和原收款的当前实体。第 1–24、27–28、30–52 步的原始内容与适用性未知。64 项合成对照独立计数。
+- `tests/diff.py` 逐请求比较 121 个合成场景。动态映射用户、租户、账单、流水和会话，校验时间关联、字段类型、空值省略、状态码、错误文案、Location、ETag、请求追踪和禁缓存。覆盖登录及续期、建单、分页、编辑、收款、冲正、跨租户、重放、退出和错误分支。H2 对照只说明 Java HTTP 行为，不能验证数据库锁。
+- 本次仓库与附件缺少 `docs/RUST_MONOLITH_MIGRATION.md`、`docs/samples/rust-api-baseline.json` 和 `docs/samples/rust-ledger-prototype.sql`。无法逐条核对设计文本、原型或回放原 1–52 步。已按需求中给出的第 25、26、29 步语义分别验证旧编辑快照、原创建的当前实体和原收款的当前实体。第 1–24、27–28、30–52 步的原始内容与适用性未知。121 项合成对照独立计数。
 
-完整筛选、建议、昵称编辑、删除恢复、OCR、管理台和维护任务均在本期范围外。没有做真机、真实微信、生产网络或切换验证。
+详见 [覆盖清单](COVERAGE.md)。对照脚本还需要 Node.js 22+，使用原小程序服务连接 Rust 回环实例测试草稿和筛选导出。OCR、管理台和维护任务均在本期范围外。没有做真机、真实微信、生产网络或切换验证。

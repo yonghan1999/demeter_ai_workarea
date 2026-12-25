@@ -253,3 +253,81 @@ pub async fn logout(pool: &PgPool, actor: Option<Actor>) -> Result<()> {
     tx.commit().await?;
     Ok(())
 }
+
+impl Actor {
+    /// Recheck after waiting for the business lock. Hold the session until commit
+    /// so that logout and a write have an unambiguous order.
+    pub async fn authorize_write(&self, conn: &mut PgConnection) -> Result<()> {
+        sqlx::query(
+            "SELECT s.id FROM sessions s
+            JOIN accounts a ON (a.tenant_id,a.id)=(s.tenant_id,s.user_id)
+            JOIN tenants t ON t.tenant_id=s.tenant_id
+            WHERE s.tenant_id=$1 AND s.user_id=$2 AND s.id=$3 AND a.active AND t.active
+              AND s.revoked_at IS NULL AND s.expires_at>clock_timestamp() FOR SHARE OF s",
+        )
+        .bind(&self.user.tenant_id)
+        .bind(self.user.id)
+        .bind(self.session_id)
+        .fetch_optional(conn)
+        .await?
+        .ok_or(Error::Unauthorized("Authentication is required"))?;
+        Ok(())
+    }
+}
+
+pub async fn nickname(pool: &PgPool, actor: Actor, name: String) -> Result<User> {
+    let mut tx = db::write(pool).await?;
+    let user = BusinessChainExecutor::start(name)
+        .handle(|name| {
+            if name.trim().is_empty() || name.encode_utf16().count() > 120 || name.contains('\0') {
+                return Err(Error::Invalid);
+            }
+            Ok(name.trim().to_string())
+        })?
+        .run(async |name| {
+            let previous: String = sqlx::query_scalar(
+                "SELECT display_name FROM accounts
+                WHERE tenant_id=$1 AND id=$2 AND active FOR UPDATE",
+            )
+            .bind(&actor.user.tenant_id)
+            .bind(actor.user.id)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or(Error::Unauthorized("The account is not available"))?;
+            actor.authorize_write(&mut tx).await?;
+            Ok((previous != name, name))
+        })
+        .await?
+        .run(async |(changed, name)| {
+            if changed {
+                sqlx::query("UPDATE accounts SET display_name=$3 WHERE tenant_id=$1 AND id=$2")
+                    .bind(&actor.user.tenant_id)
+                    .bind(actor.user.id)
+                    .bind(&name)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+            Ok((changed, name))
+        })
+        .await?
+        .run(async |(changed, name)| {
+            if changed {
+                db::audit(
+                    &mut tx,
+                    &actor,
+                    "USER_NICKNAME_UPDATED",
+                    actor.user.id,
+                    json!({}),
+                )
+                .await?;
+            }
+            Ok(name)
+        })
+        .await?
+        .finish(|display_name| User {
+            display_name,
+            ..actor.user
+        });
+    tx.commit().await?;
+    Ok(user)
+}

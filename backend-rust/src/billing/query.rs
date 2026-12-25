@@ -12,14 +12,14 @@ const BILL: &str = "SELECT b.*,
      WHERE p.tenant_id=b.tenant_id AND p.bill_id=b.id AND NOT EXISTS (
         SELECT FROM reversals r WHERE (r.tenant_id,r.bill_id,r.payment_id)=(p.tenant_id,p.bill_id,p.id)
      )) AS paid
-    FROM bills b WHERE b.tenant_id=$1";
+    FROM bills b WHERE b.deleted_at IS NULL AND b.tenant_id=";
 
 const PAYMENT: &str = "SELECT p.*,r.reversed_at,r.reason FROM payments p
     LEFT JOIN reversals r ON (r.tenant_id,r.bill_id,r.payment_id)=(p.tenant_id,p.bill_id,p.id)
     WHERE p.tenant_id=$1 AND p.bill_id=$2";
 
 pub(super) async fn bill(conn: &mut PgConnection, tenant: &str, id: i64) -> Result<Bill> {
-    let row: Bill = sqlx::query_as(&format!("{BILL} AND b.id=$2"))
+    let row: Bill = sqlx::query_as(&format!("{BILL}$1 AND b.id=$2"))
         .bind(tenant)
         .bind(id)
         .fetch_optional(conn)
@@ -65,33 +65,90 @@ pub async fn get(pool: &PgPool, actor: &Actor, id: i64) -> Result<Bill> {
         .finish(Ok)
 }
 
+#[derive(Default)]
+pub struct Filters {
+    pub keyword: Option<String>,
+    pub code: Option<String>,
+    pub shipper: Option<String>,
+    pub tag: Option<String>,
+    pub status: Option<String>,
+    pub start: Option<chrono::NaiveDate>,
+    pub end: Option<chrono::NaiveDate>,
+}
+
+impl Filters {
+    // Use the same predicate for both queries. Array membership and EXISTS
+    // cannot multiply a bill with several matching tags.
+    fn query<'a>(&'a self, tenant: &'a str, count: bool) -> sqlx::QueryBuilder<'a, sqlx::Postgres> {
+        let mut q = sqlx::QueryBuilder::new(if count {
+            "SELECT count(*) FROM ("
+        } else {
+            "SELECT * FROM ("
+        });
+        q.push(BILL).push_bind(tenant);
+        if let Some(s) = &self.keyword {
+            q.push(" AND EXISTS (SELECT FROM unnest(ARRAY[b.shipper,b.code,b.vehicle_cargo,b.origin,b.destination,
+                b.origin||' → '||b.destination,b.origin||'到'||b.destination]::text[] || b.tags) v
+                WHERE strpos(lower(v),lower(").push_bind(s).push("))>0)");
+        }
+        if let Some(s) = &self.code {
+            q.push(" AND strpos(lower(b.code),lower(")
+                .push_bind(s)
+                .push("))>0");
+        }
+        if let Some(s) = &self.shipper {
+            q.push(" AND strpos(lower(b.shipper),lower(")
+                .push_bind(s)
+                .push("))>0");
+        }
+        if let Some(s) = &self.tag {
+            q.push(" AND ").push_bind(s).push("=ANY(b.tags)");
+        }
+        if let Some(d) = self.start {
+            q.push(" AND b.transport_date>=").push_bind(d);
+        }
+        if let Some(d) = self.end {
+            q.push(" AND b.transport_date<=").push_bind(d);
+        }
+        q.push(") ledger");
+        match self.status.as_deref() {
+            Some("paid") => q.push(" WHERE paid=amount_cents"),
+            Some("unpaid") => q.push(" WHERE paid=0"),
+            Some("partially_paid") => q.push(" WHERE paid>0 AND paid<amount_cents"),
+            _ => &mut q,
+        };
+        q
+    }
+}
+
 pub async fn list_bills(
     pool: &PgPool,
     actor: &Actor,
     page: Page,
     sort: Sort,
+    filters: Filters,
 ) -> Result<(Vec<Bill>, i64)> {
     let mut tx = db::read(pool).await?;
     let tenant = &actor.user.tenant_id;
     let result = BusinessChainExecutor::start(page)
         .handle(Page::offset)?
         .run(async |offset| {
-            let total = sqlx::query_scalar("SELECT count(*) FROM bills WHERE tenant_id=$1")
-                .bind(tenant)
+            let total = filters
+                .query(tenant, true)
+                .build_query_scalar()
                 .fetch_one(&mut *tx)
                 .await?;
-            // Sort::parse maps to static SQL fragments only.
-            let direction = if sort.descending { "DESC" } else { "ASC" };
-            let sql = format!(
-                "{BILL} ORDER BY b.{} {direction},b.id DESC LIMIT $2 OFFSET $3",
-                sort.column
-            );
-            let rows = sqlx::query_as(&sql)
-                .bind(tenant)
-                .bind(page.size)
-                .bind(offset)
-                .fetch_all(&mut *tx)
-                .await?;
+            let mut q = filters.query(tenant, false);
+            q.push(" ORDER BY ").push(sort.column);
+            if matches!(sort.column, "shipper" | "code") {
+                q.push(" COLLATE \"C\"");
+            }
+            q.push(if sort.descending { " DESC" } else { " ASC" })
+                .push(",id DESC LIMIT ")
+                .push_bind(page.size)
+                .push(" OFFSET ")
+                .push_bind(offset);
+            let rows = q.build_query_as().fetch_all(&mut *tx).await?;
             Ok((rows, total))
         })
         .await?;

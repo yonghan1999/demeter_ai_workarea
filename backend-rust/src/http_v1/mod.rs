@@ -1,3 +1,4 @@
+mod bills;
 mod input;
 mod limit;
 mod output;
@@ -48,7 +49,19 @@ pub fn router(pool: PgPool, exchange: Exchange) -> Router {
         .route(LOGOUT, post(logout))
         .route("/api/v1/users/me", get(profile))
         .route("/api/v1/bills", get(list).post(create))
-        .route("/api/v1/bills/{id}", get(detail).put(update))
+        .route(
+            "/api/v1/bills/{id}",
+            get(detail).put(update).delete(bills::delete),
+        )
+        .route(
+            "/api/v1/users/me/nickname",
+            axum::routing::put(bills::nickname),
+        )
+        .route("/api/v1/bills/batch-delete", post(bills::batch))
+        .route("/api/v1/bills/{id}/restore", post(bills::restore))
+        .route("/api/v1/bills/shipper-suggestions", get(bills::shippers))
+        .route("/api/v1/bills/search-suggestions", get(bills::suggestions))
+        .route("/api/v1/bills/resolve-shipper", post(bills::resolve))
         .route("/api/v1/bills/{billId}/payments", get(payments).post(pay))
         .route(
             "/api/v1/bills/{billId}/payments/{paymentId}/reversal",
@@ -132,7 +145,24 @@ async fn prepare(app: &App, mut req: Request, id: &str) -> Result<Request> {
     let logout = req.method() == Method::POST && req.uri().path() == LOGOUT;
     if login {
         app.limits.check(Subject::Login(ip))?;
-    } else {
+    }
+    if input::header(req.headers(), "content-length")
+        .and_then(|v| v.parse::<u64>().ok())
+        .is_some_and(|n| n > MAX_BODY as u64)
+    {
+        return Err(Error::BodyLimit);
+    }
+    req.extensions_mut().insert(Trace(id.into()));
+    let (parts, body) = req.into_parts();
+    let bytes = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        axum::body::to_bytes(body, MAX_BODY),
+    )
+    .await
+    .map_err(|_| Error::Malformed)?
+    .map_err(|_| Error::BodyLimit)?;
+    let mut req = Request::from_parts(parts, Body::from(bytes));
+    if !login {
         if req.headers().get_all("authorization").iter().count() > 1 {
             return Err(Error::Unauthorized("Authentication is required"));
         }
@@ -178,22 +208,7 @@ async fn prepare(app: &App, mut req: Request, id: &str) -> Result<Request> {
     }) {
         return Err(Error::NotAcceptable);
     }
-    if input::header(req.headers(), "content-length")
-        .and_then(|v| v.parse::<u64>().ok())
-        .is_some_and(|n| n > MAX_BODY as u64)
-    {
-        return Err(Error::BodyLimit);
-    }
-    req.extensions_mut().insert(Trace(id.into()));
-    let (parts, body) = req.into_parts();
-    let bytes = tokio::time::timeout(
-        std::time::Duration::from_secs(10),
-        axum::body::to_bytes(body, MAX_BODY),
-    )
-    .await
-    .map_err(|_| Error::Malformed)?
-    .map_err(|_| Error::BodyLimit)?;
-    Ok(Request::from_parts(parts, Body::from(bytes)))
+    Ok(req)
 }
 
 async fn login(
@@ -227,8 +242,8 @@ async fn list(
     Extension(actor): Extension<Actor>,
     req: Request,
 ) -> Result<Json<Value>> {
-    let (page, sort) = input::page(req.uri(), false)?;
-    let (rows, total) = billing::list_bills(&app.pool, &actor, page, sort).await?;
+    let (page, sort, filters) = input::page(req.uri(), false)?;
+    let (rows, total) = billing::list_bills(&app.pool, &actor, page, sort, filters).await?;
     Ok(output::page(
         page,
         total,
@@ -258,7 +273,7 @@ async fn payments(
     req: Request,
 ) -> Result<Json<Value>> {
     let bill = parse_id(path, "list.billId")?;
-    let (page, _) = input::page(req.uri(), true)?;
+    let (page, _, _) = input::page(req.uri(), true)?;
     let (parent, rows, total) = billing::list_payments(&app.pool, &actor, bill, page).await?;
     Ok(output::page(
         page,

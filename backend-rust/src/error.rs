@@ -15,6 +15,7 @@ pub enum Error {
     Parameters(Vec<Violation>),
     Malformed,
     Missing(&'static str),
+    MissingKeyword,
     MediaType(String),
     NotAcceptable,
     Method(String),
