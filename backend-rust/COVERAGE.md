@@ -20,7 +20,16 @@
 
 ## 筛选兼容性回归
 
-当前累计 154 项 Java/Rust 合成对照。新增 `wide-create`、`status-empty`、`status-space`、`status-tab`、`status-spaces`、`status-ideographic`、`status-upper`、`wide-keyword`、`wide-shipper`、`wide-shippers`、`wide-search` 和 `wide-wildcard`，保留非法状态的 400。PostgreSQL 测试在默认 `C` 沙箱验证全角大小写、起终点与标签、字面通配符、管理台筛选，以及空状态返回已收和未收账单。小程序服务用全角小写关键词、标签和状态筛选 101 单，另设两张不应命中的账单，核对跨页去重与总额 1010 元。
+当前累计 180 项 Java/Rust 合成对照。包含 `wide-create`、`status-empty`、`status-space`、`status-tab`、`status-spaces`、`status-ideographic`、`status-upper`、`wide-keyword`、`wide-shipper`、`wide-shippers`、`wide-search` 和 `wide-wildcard`，保留非法状态的 400。PostgreSQL 测试在默认 `C` 沙箱验证全角大小写、起终点与标签、字面通配符、管理台筛选，以及空状态返回已收和未收账单。小程序服务用全角小写关键词、标签和状态筛选 101 单，另设两张不应命中的账单，核对跨页去重与总额 1010 元。
+
+本轮增加 26 项。覆盖重名参数、两页导出、日期及分页的空白、JSON 媒体类型、原始标签集合上限与空值、冲正重放对应的父账单和租户、错误码及失败后的实收、余额和版本。轮询的时间关联区分同一任务的重试前后两次运行，同一运行内仍核验时间戳一致。
+
+独立的非 OCR 边界复测另有 18 项与 Java 表现不同，未计入上述通过数。保留以下约束，切换前需用历史草稿和待办确认。
+
+- 3 项未知筛选（账单 origin、流水 sort 或 status）明确拒绝，3 项未定义路径统一返回资源错误，不返回 Spring 静态资源文案。
+- 3 项 JSON 类型强制转换（数字昵称、数字托运人、字符串批删 ID）与 2 项非标准日期（本地日期时间、数组）返回 400。
+- 付款时间 paidAt 要求带时区的日期时间，空串和数字纪元均拒绝，省略时由服务端填写。数据库和响应使用微秒精度，最高 9 位小数的输入保留在原命令比较中。这 3 项与 Java 的宽松绑定或首次响应精度有别。
+- 昵称、托运人、路线和名称解析去除首尾 Unicode 空白，含全角空格。由此产生的 4 项差异包括拒绝空名称和去空白后起终点相同。保留这些校验，避免同一名称因空白生成不同的重放内容。
 
 ## 2B
 

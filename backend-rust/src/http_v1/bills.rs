@@ -6,20 +6,42 @@ use crate::{
 };
 use axum::{
     Extension, Json,
-    extract::{Query, Request, State},
+    extract::{Request, State},
     http::Uri,
     response::Response,
 };
-use chrono::NaiveDate;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 
 type Params = HashMap<String, String>;
-fn params(uri: &Uri) -> Result<Params> {
-    Query::try_from_uri(uri)
-        .map(|Query(map)| map)
-        .map_err(|_| Error::Malformed)
+pub(super) fn params(uri: &Uri) -> Params {
+    // Spring binds the first value to a typed scalar, but converts repeated
+    // String parameters to comma-separated text in their original order.
+    let mut params = Params::new();
+    for (name, raw) in form_urlencoded::parse(uri.query().unwrap_or_default().as_bytes()) {
+        let name = name.into_owned();
+        match name.as_str() {
+            "page" | "size" | "limit" => {
+                params
+                    .entry(name)
+                    .or_insert_with(|| raw.trim_ascii().to_owned());
+            }
+            "status" | "startDate" | "endDate" => {
+                params.entry(name).or_insert_with(|| raw.into_owned());
+            }
+            _ => {
+                params
+                    .entry(name)
+                    .and_modify(|s| {
+                        s.push(',');
+                        s.push_str(&raw);
+                    })
+                    .or_insert_with(|| raw.into_owned());
+            }
+        }
+    }
+    params
 }
 
 fn short(q: &mut Params, name: &str, max: usize, method: &str) -> Result<Option<String>> {
@@ -37,10 +59,7 @@ pub(super) fn filters(q: &mut Params) -> Result<Filters> {
     let mut date = |key: &str| {
         q.remove(key)
             .filter(|s| !s.is_empty())
-            .map(|s| {
-                s.parse::<NaiveDate>()
-                    .map_err(|_| Error::conversion(key, &s))
-            })
+            .map(|s| input::iso_date(&s).ok_or_else(|| Error::conversion(key, &s)))
             .transpose()
     };
     let start = date("startDate")?;
@@ -72,7 +91,7 @@ pub(super) fn filters(q: &mut Params) -> Result<Filters> {
 }
 
 fn suggestion_query(uri: &Uri, search: bool) -> Result<(String, i64)> {
-    let mut q = params(uri)?;
+    let mut q = params(uri);
     let method = if search {
         "suggestSearch"
     } else {
@@ -174,7 +193,7 @@ pub async fn delete(
 ) -> Result<Response> {
     let id = parse_id(path, "delete.id")?;
     let key = input::key(req.headers(), "delete")?;
-    let reason = short(&mut params(req.uri())?, "reason", 240, "delete")?;
+    let reason = short(&mut params(req.uri()), "reason", 240, "delete")?;
     save(
         app,
         actor,

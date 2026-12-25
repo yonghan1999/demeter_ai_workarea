@@ -223,10 +223,15 @@ async fn prepare(app: &App, mut req: Request, id: &str, upload: bool) -> Result<
     }
     if input::header(req.headers(), "accept").is_some_and(|v| {
         !v.split(',').any(|s| {
-            matches!(
-                s.split(';').next().unwrap_or("").trim(),
-                "*/*" | "application/*" | "application/json"
-            )
+            let mime = s.split(';').next().unwrap_or("").trim();
+            [
+                "*/*",
+                "application/*",
+                "application/json",
+                "application/*+json",
+            ]
+            .iter()
+            .any(|supported| mime.eq_ignore_ascii_case(supported))
         })
     }) {
         return Err(Error::NotAcceptable);

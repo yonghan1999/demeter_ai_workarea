@@ -123,6 +123,7 @@ class Client:
         self.ids = {}
         self.tokens = {}
         self.timestamps = {}
+        self.retried = set()
         self.codes = {}
 
     def label(self, kind, value, save=None):
@@ -161,9 +162,13 @@ class Client:
         elif "attemptCount" in obj:
             obj["id"] = self.label("ocr", obj["id"], save)
             self.stamp(obj, "createdAt", obj["id"])
+            # Polling can observe processing both before and after the retry.
+            # Each run has its own timestamps, including during the transition.
+            if step == "ocr-retry":
+                self.retried.add(obj["id"])
+            phase = (obj["id"], obj["id"] in self.retried, obj["status"])
             for field in ("updatedAt", "startedAt", "completedAt"):
-                phase = "reset" if step in ("ocr-retry", "ocr-same-key") else obj["status"]
-                self.stamp(obj, field, (obj["id"], phase))
+                self.stamp(obj, field, phase)
         elif "tenantId" in obj:
             for key, kind in (("id", "user"), ("tenantId", "tenant")):
                 obj[key] = self.label(kind, obj[key], save)
@@ -196,8 +201,10 @@ class Client:
         headers = {"X-Request-Id": step, "Content-Type": "application/json"}
         if step == "unsupported-type":
             headers["Content-Type"] = "text/plain"
-        if step == "unacceptable":
-            headers["Accept"] = "text/plain"
+        accept = {"unacceptable": "text/plain", "accept-case": "Application/JSON",
+                  "accept-suffix": "application/*+json"}
+        if step in accept:
+            headers["Accept"] = accept[step]
         if actor:
             headers["Authorization"] = "Bearer " + self.tokens.get(actor, "obsolete")
         if key is not None:
@@ -393,6 +400,47 @@ def compare(java, rust, work):
     check("wide-shippers", "GET", bills+"/shipper-suggestions"+wide, 200, actor="bob")
     check("wide-search", "GET", search+wide, 200, actor="bob")
     check("wide-wildcard", "GET", search+"?keyword=%25", 200, actor="bob")
+    for case in ("accept-case", "accept-suffix"):
+        check(case, "GET", bills+"/{wide}", 200, actor="bob")
+    for case, fields in [
+        ("date-narrow", dict(date="2025-1-2")), ("due-narrow", dict(dueDate="2025-5-1")),
+        ("empty-amount", dict(amount="")), ("null-tag", dict(tags=[None])),
+        ("tag-count", dict(tags=[f"tag{i}" for i in range(10)]+[" tag0 "])),
+    ]:
+        check(case, "POST", bills, 400, dict(create, **fields), actor="bob", key=case)
+    for case, raw in [("short", "2025-1-1"), ("space", "%202025-01-01")]:
+        check("query-date-"+case, "GET", bills+"?startDate="+raw, 400, actor="bob")
+    check("second-booking", "POST", bills, 201, dict(create, shipper="a,b", tags=["A,B"]*11),
+          actor="bob", key="another", save="another")
+    for case, qs, expected in [
+        ("status", "status=paid&status=unpaid", 0),
+        ("date", "startDate=2026-01-01&startDate=2025-01-01", 0),
+        ("keyword", "keyword=a&keyword=b", 1),
+        ("mismatch", "keyword=zzz&keyword=b", 0),
+        ("tag", "tag=A&tag=B", 1),
+    ]:
+        found = check("repeated-"+case, "GET", bills+"?"+qs, 200, actor="bob")
+        assert found["totalElements"] == expected
+    exported = []
+    for page in range(2):
+        part = check(f"repeated-page-{page}", "GET", bills+
+                     f"?size=1&size=2&page=%20{page}&page=3&status=unpaid&status=paid", 200, actor="bob")
+        assert (part["page"], part["size"], part["totalElements"]) == (page, 1, 2)
+        exported.extend(b["id"] for b in part["content"])
+    assert sorted(exported) == ["another", "wide"]
+
+    first, second = bills+"/{wide}/payments", bills+"/{another}/payments"
+    check("receipt-first", "POST", first, 201, pay, "bob", "first", save="bob1")
+    check("receipt-second", "POST", second, 201, dict(pay, amount=40), "bob", "second", save="bob2")
+    undo = "/{bob1}/reversal"
+    check("undo-first", "POST", first+undo, 200, reason, "bob", "undo")
+    check("wrong-parent-replay", "POST", second+undo, 404, reason, "bob", "undo")
+    check("foreign-replay", "POST", second+"/{p1}/reversal", 404, reason, "bob", "undo")
+    check("another-receipt", "POST", second+"/{bob2}/reversal", 409, reason, "bob", "undo")
+    check("undo-changed", "POST", first+undo, 409, {"reason":"改动"}, "bob", "undo")
+    check("undo-repeat", "POST", first+undo, 200, reason, "bob", "undo")
+    unchanged = check("after-undo-conflict", "GET", bills+"/{another}", 200, actor="bob")
+    assert (unchanged["version"], unchanged["paidAmount"], unchanged["outstandingAmount"]) == (1, 40, 60)
     check("uploader", "POST", login, 200, {"code":"uploader"}, None, save="u3")
     tasks = "/ocr/tasks"
     task = tasks+"/{t1}"

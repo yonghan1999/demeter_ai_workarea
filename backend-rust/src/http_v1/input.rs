@@ -1,5 +1,5 @@
 use axum::{
-    extract::{Query, Request},
+    extract::Request,
     http::{HeaderMap, Uri},
 };
 use chrono::{DateTime, NaiveDate, Utc};
@@ -88,8 +88,7 @@ pub fn id(raw: &str, name: &str) -> Result<i64> {
 }
 
 pub fn page(uri: &Uri, payments: bool) -> Result<(Page, Sort, crate::billing::Filters)> {
-    let Query(mut q) =
-        Query::<HashMap<String, String>>::try_from_uri(uri).map_err(|_| Error::Malformed)?;
+    let mut q = super::bills::params(uri);
     let page = pagination(&mut q, if payments { 20 } else { 50 })?;
     let sort = if payments { None } else { q.remove("sort") };
     let filters = if payments {
@@ -148,13 +147,29 @@ pub struct Login {
 pub struct Bill {
     shipper: Option<String>,
     vehicle_cargo: Option<String>,
+    #[serde(default, deserialize_with = "optional_date")]
     date: Option<NaiveDate>,
     from: Option<String>,
     to: Option<String>,
     amount: Option<Box<RawValue>>,
     status: Option<String>,
+    #[serde(default, deserialize_with = "optional_date")]
     due_date: Option<NaiveDate>,
-    tags: Option<Vec<String>>,
+    tags: Option<BTreeSet<Option<String>>>,
+}
+
+pub(super) fn iso_date(raw: &str) -> Option<NaiveDate> {
+    // Chrono also accepts unpadded or space-separated components.
+    let date = raw.parse::<NaiveDate>().ok()?;
+    (raw.len() == 10 && date.to_string() == raw).then_some(date)
+}
+
+fn optional_date<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<NaiveDate>, D::Error> {
+    Option::<String>::deserialize(d)?
+        .map(|raw| iso_date(&raw).ok_or_else(|| serde::de::Error::custom("expected YYYY-MM-DD")))
+        .transpose()
 }
 
 #[derive(Deserialize)]
@@ -189,9 +204,11 @@ pub(super) fn required(value: Option<String>, max: usize) -> Result<String> {
 fn amount(raw: Option<Box<RawValue>>) -> Result<Money> {
     let raw = raw.ok_or(Error::Invalid)?;
     if raw.get().starts_with('"') {
-        return Money::yuan(
-            &serde_json::from_str::<String>(raw.get()).map_err(|_| Error::Malformed)?,
-        );
+        let text = serde_json::from_str::<String>(raw.get()).map_err(|_| Error::Malformed)?;
+        if text.trim().is_empty() {
+            return Err(Error::Invalid);
+        }
+        return Money::yuan(&text);
     }
     Money::yuan(raw.get())
 }
@@ -206,13 +223,15 @@ fn choice(raw: Option<String>, allowed: &[&str]) -> Result<String> {
 
 impl Bill {
     pub fn normalize(self) -> Result<Fields> {
-        let mut tags = BTreeSet::new();
-        for tag in self.tags.unwrap_or_default() {
-            tags.insert(required(Some(tag), 40)?);
-        }
-        if tags.len() > 10 {
+        // Validate the submitted set before trimming, then canonicalize for replay.
+        let submitted = self.tags.unwrap_or_default();
+        if submitted.len() > 10 {
             return Err(Error::Invalid);
         }
+        let tags = submitted
+            .into_iter()
+            .map(|t| required(t, 40))
+            .collect::<Result<_>>()?;
         Ok(Fields {
             shipper: required(self.shipper, 120)?,
             vehicle_cargo: text(self.vehicle_cargo, 120)?,

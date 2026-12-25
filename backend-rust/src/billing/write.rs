@@ -137,13 +137,26 @@ impl Request<'_> {
         let Some(previous) = row else {
             return Ok(None);
         };
+        if let Command::Reverse { bill, payment, .. } = self.command {
+            // The key is tenant-wide. Check the requested parent before reporting
+            // a key collision, including when a concurrent command won the key.
+            let current = query::payment(conn, self.tenant(), *bill, *payment).await?;
+            if current.reversed_at.is_none() {
+                return Err(Error::DataConflict);
+            }
+            if previous.payment_id != Some(*payment)
+                || previous.bill_id != *bill
+                || previous.fingerprint != self.fingerprint
+            {
+                return Err(Error::Conflict("The payment has already been reversed"));
+            }
+            let parent = query::bill(conn, self.tenant(), *bill).await?;
+            return Ok(Some(Outcome::saved(parent, Some(current))));
+        }
         if previous.fingerprint != self.fingerprint {
             return Err(Error::Conflict(match self.command {
                 Command::Create(_) => {
                     "The Idempotency-Key was already used for a different bill request"
-                }
-                Command::Reverse { payment, .. } if Some(*payment) == previous.payment_id => {
-                    "The payment has already been reversed"
                 }
                 _ => "The Idempotency-Key was already used for a different request",
             }));
