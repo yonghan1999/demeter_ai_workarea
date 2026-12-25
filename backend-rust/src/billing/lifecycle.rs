@@ -1,5 +1,22 @@
 use crate::error::{Error, Result};
+use sha2::{Digest, Sha256};
 use sqlx::PgConnection;
+
+/// Java CanonicalValues.addCollection uses a big-endian count and length-prefixed IDs.
+/// The caller supplies the sorted, deduplicated set used to lock the bills.
+pub(crate) fn batch_id(ids: &[i64]) -> String {
+    let mut hash = Sha256::new();
+    hash.update([2]);
+    hash.update((ids.len() as u32).to_be_bytes());
+    for id in ids {
+        let text = id.to_string();
+        hash.update([1]);
+        hash.update((text.len() as u32).to_be_bytes());
+        hash.update(text.as_bytes());
+    }
+    let digest = format!("{:x}", hash.finalize());
+    format!("batch:{}", &digest[..32])
+}
 
 #[derive(serde::Serialize)]
 pub struct Deletion {
@@ -109,4 +126,15 @@ pub(crate) async fn restore(
         return Err(Error::Conflict("The bill is not deleted"));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn java_batch_identifier() {
+        assert_eq!(
+            super::batch_id(&[2, 3]),
+            "batch:a71e072831942141e79bde57e0da13ca"
+        );
+    }
 }

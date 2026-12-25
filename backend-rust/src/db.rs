@@ -37,7 +37,7 @@ pub async fn ready(pool: &PgPool, kind: Kind) -> Result<()> {
     Ok(())
 }
 
-const REQUIRED_SCHEMA: i32 = 6;
+const REQUIRED_SCHEMA: i32 = 7;
 
 async fn check_database(pool: &PgPool, kind: Kind) -> Result<()> {
     let group = match kind {

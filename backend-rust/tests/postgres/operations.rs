@@ -304,6 +304,19 @@ async fn all_console_routes_and_tenant_access() {
     send(app.get(&b, &format!("/bills/{y}")), 404).await;
     let events:Vec<i64>=sqlx::query_scalar("SELECT id FROM audit_events WHERE action='ADMIN_BILLS_BATCH_DELETED' AND actor_kind='admin' AND user_id IS NULL").fetch_all(&app.db).await.unwrap();
     assert_eq!(events.len(), 2);
+    let groups: Vec<(String, String, Value)> = sqlx::query_as(
+        "SELECT tenant_id,details->>'aggregateId',details->'ids' FROM audit_events
+        WHERE action='ADMIN_BILLS_BATCH_DELETED' AND details->>'aggregateType'='BILL_BATCH'",
+    )
+    .fetch_all(&app.db)
+    .await
+    .unwrap();
+    assert_eq!(groups.len(), 2);
+    assert_eq!(groups[0].1, groups[1].1);
+    for (owner, batch, ids) in groups {
+        assert!(batch.starts_with("batch:"));
+        assert_eq!(ids, json!([if owner == tenant { x } else { y }]));
+    }
     assert!(
         admin
             .page(&format!("/audit/{}", events[0]))
@@ -601,4 +614,120 @@ async fn imported_receipt_requires_the_original_command_on_commit() {
         err.as_database_error().unwrap().code().as_deref(),
         Some("42501")
     );
+}
+
+#[tokio::test]
+#[ignore = "requires scripts/sandbox.sh test"]
+async fn scoped_console_reports_live_bills_and_auditable_receipts() {
+    let app = Server::new().await;
+    let user = send(
+        app.login("context")
+            .json(&json!({"code":"context","displayName":"管理样本"})),
+        200,
+    )
+    .await;
+    let token = user["accessToken"].as_str().unwrap();
+    let tenant = user["user"]["tenantId"].as_str().unwrap();
+    let uid = user["user"]["id"].as_i64().unwrap();
+    let admin = Console::new(tenant, "read").await;
+    assert!(
+        admin
+            .page("/tenants?keyword=管理样本")
+            .await
+            .contains("管理样本的账本")
+    );
+    let x = app.create(token, "x").await;
+    let y = app.create(token, "y").await;
+    let z = app.create(token, "z").await;
+    let mut pid = 0;
+    for (amount, at) in [
+        ("10.01", "2023-01-02T00:00:00Z"),
+        ("20.02", "2020-02-01T00:00:00Z"),
+    ] {
+        let payment = send(
+            app.post(
+                token,
+                &format!("/bills/{x}/payments"),
+                amount,
+                &json!({"method":"cash","amount":amount,"paidAt":at}),
+            ),
+            201,
+        )
+        .await;
+        pid = payment["id"].as_i64().unwrap();
+    }
+    let reverse = format!("/bills/{x}/payments/{pid}/reversal");
+    for _ in 0..2 {
+        send(
+            app.post(token, &reverse, "undo", &json!({"reason":"auditMarker"})),
+            200,
+        )
+        .await;
+    }
+    let audit: Vec<(i64, String)> = sqlx::query_as(
+        "SELECT id,details->>'reason' FROM audit_events
+        WHERE action='PAYMENT_REVERSED' AND tenant_id=$1 AND user_id=$2 AND resource_id=$3",
+    )
+    .bind(tenant)
+    .bind(uid)
+    .bind(pid)
+    .fetch_all(&app.db)
+    .await
+    .unwrap();
+    assert_eq!(audit.len(), 1);
+    assert_eq!(audit[0].1, "auditMarker");
+    let event = admin.page(&format!("/audit/{}", audit[0].0)).await;
+    assert!(event.contains("auditMarker") && event.contains(&format!("user #{uid}")));
+    let details = admin.page(&format!("/bills/{x}")).await;
+    for snippet in [
+        "10.01",
+        "20.02",
+        "BILL_CREATED",
+        "PAYMENT_REVERSED",
+        "auditMarker",
+    ] {
+        assert!(details.contains(snippet), "{snippet}");
+    }
+    let ledger = admin.page(&format!("/payments?billId={x}")).await;
+    assert!(ledger.find("10.01").unwrap() < ledger.find("20.02").unwrap());
+    assert!(admin.page("/bills?status=unpaid").await.contains("共 2 条"));
+    send(
+        app.post(
+            token,
+            "/bills/batch-delete",
+            "batch",
+            &json!({"ids":[z,y,z],"reason":"撤单"}),
+        ),
+        200,
+    )
+    .await;
+    let dashboard = admin.page("").await;
+    for card in [
+        "1</b><span>有效账单",
+        "3</b><span>历史账单（含已删）",
+        "0</b><span>未支付",
+        "1</b><span>部分支付",
+    ] {
+        assert!(dashboard.contains(card), "{card}");
+    }
+    let batch = admin.page("/audit?aggregateType=BILL_BATCH").await;
+    assert!(batch.contains("共 1 条") && batch.contains("batch:"));
+    assert!(
+        admin
+            .page(&format!("/bills/{z}"))
+            .await
+            .contains("BILLS_BATCH_DELETED")
+    );
+    assert!(
+        admin
+            .page("/bills?deletion=deleted&page=99")
+            .await
+            .contains("共 2 条")
+    );
+    let mut data = bill();
+    data["shipper"] = json!("recent-change");
+    data["status"] = json!("partially_paid");
+    send(app.edit(token, x, "edit", 3, &data), 200).await;
+    let bills = admin.page("/bills?page=-1").await;
+    assert!(bills.find("recent-change").unwrap() < bills.find("测试车队").unwrap());
 }

@@ -153,10 +153,12 @@ async fn bind_account(
             false,
         ));
     }
-    let tenant: String =
-        sqlx::query_scalar("INSERT INTO tenants(tenant_id) VALUES (DEFAULT) RETURNING tenant_id")
-            .fetch_one(&mut *conn)
-            .await?;
+    let tenant: String = sqlx::query_scalar(
+        "INSERT INTO tenants(name) VALUES (left($1,117)||'的账本') RETURNING tenant_id",
+    )
+    .bind(display_name)
+    .fetch_one(&mut *conn)
+    .await?;
     sqlx::query("INSERT INTO bill_sequences (tenant_id) VALUES ($1)")
         .bind(&tenant)
         .execute(&mut *conn)

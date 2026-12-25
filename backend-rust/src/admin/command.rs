@@ -171,11 +171,18 @@ impl<'a> Command<'a> {
                 events.push(identity(conn, t, Some(*user), *state).await?);
             }
             Change::Delete(ids) => {
+                let batch = (self.action == "ADMIN_BILLS_BATCH_DELETED")
+                    .then(|| billing::lifecycle::batch_id(ids));
                 for (t, group) in lock_bills(conn, ids, scope).await? {
                     let change = Deletion::new(group.clone(), true, Some(self.reason.into()))?;
                     change.check(conn, &t).await?;
                     change.apply(conn, &t, None).await?;
-                    events.push((t, group[0], json!({"ids":group})));
+                    let mut details = json!({"ids":group});
+                    if let Some(key) = &batch {
+                        details["aggregateType"] = json!("BILL_BATCH");
+                        details["aggregateId"] = json!(key);
+                    }
+                    events.push((t, group[0], details));
                 }
             }
             Change::Restore(id) => {

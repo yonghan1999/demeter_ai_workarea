@@ -1,7 +1,7 @@
 -- A table-level grant covers every column. A column grant must cover each
 -- listed field. Check each privilege separately (Postgres treats a list as OR).
 WITH required(group_name,rel,access,fields) AS (VALUES
-    ('demeter_app','tenants','INSERT','tenant_id'),
+    ('demeter_app','tenants','INSERT','tenant_id,name'),
     ('demeter_app','accounts','INSERT','tenant_id,app_id,open_id,display_name'),
     ('demeter_app','accounts','UPDATE','display_name'),
     ('demeter_app','bill_sequences','INSERT','tenant_id'),

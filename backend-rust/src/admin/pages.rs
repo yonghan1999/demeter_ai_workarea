@@ -7,6 +7,8 @@ use askama::Template;
 use serde_json::Value;
 use sqlx::{Postgres, QueryBuilder};
 
+mod data;
+
 #[derive(Template)]
 #[template(path = "login.html")]
 pub(super) struct Login {
@@ -48,9 +50,16 @@ pub(super) struct Page {
     page: i64,
     batch: bool,
     key: String,
+    related: Vec<Section>,
     cards: Vec<(&'static str, i64)>,
     operate: bool,
 }
+struct Section {
+    title: &'static str,
+    columns: Vec<&'static str>,
+    rows: Vec<Row>,
+}
+
 type Labels = &'static [(&'static str, &'static str)];
 struct View {
     title: &'static str,
@@ -61,14 +70,22 @@ struct View {
 
 const BILLS:&str="SELECT id,tenant_id,code,shipper,origin,destination,vehicle_cargo,transport_date,version,tags,
     amount_cents::numeric/100 AS amount,paid_cents::numeric/100 AS paid,outstanding_cents::numeric/100 AS outstanding,status,
-    CASE WHEN deleted_at IS NULL THEN 'ACTIVE' ELSE 'DELETED' END AS deletion,delete_reason,created_at,updated_at,due_date,
-    concat_ws(' ',code,shipper,origin,destination,vehicle_cargo,array_to_string(tags,' ')) AS keyword FROM bill_balances";
-const AUDIT:&str="SELECT id,tenant_id,action,resource_id,request_id,created_at,details,
-    CASE WHEN details->>'actor'='worker' THEN 'worker' ELSE actor_kind END AS actor,
-    CASE WHEN action LIKE '%PAYMENT%' THEN 'PAYMENT' WHEN action LIKE '%OCR%' THEN 'OCR_TASK'
-         WHEN action LIKE '%BILL%' THEN 'BILL' WHEN action LIKE '%TENANT%' THEN 'TENANT' ELSE 'USER' END AS aggregate_type,
-    coalesce(details->>'task',CASE WHEN action LIKE '%TENANT%' THEN tenant_id ELSE resource_id::text END) AS aggregate_id
-    FROM audit_events";
+    CASE WHEN deleted_at IS NULL THEN 'ACTIVE' ELSE 'DELETED' END AS deletion,delete_reason,deleted_at,deleted_by,created_at,updated_at,due_date,
+    concat_ws(' ',code,shipper) AS keyword FROM bill_balances";
+const AUDIT: &str = "SELECT e.id,e.tenant_id,e.action,e.resource_id,e.request_id,e.created_at,
+    CASE WHEN r.reason IS NOT NULL AND NOT (e.details ? 'reason')
+         THEN e.details || jsonb_build_object('reason',r.reason) ELSE e.details END AS details,
+    CASE WHEN e.details->>'actor'='worker' THEN 'worker'
+         WHEN e.user_id IS NOT NULL THEN concat('user #',e.user_id) ELSE e.actor_kind END AS actor,
+    CASE WHEN e.action IN ('BILL_DELETED','BILLS_BATCH_DELETED','ADMIN_BILLS_BATCH_DELETED') THEN 'BILL_BATCH'
+         WHEN e.action LIKE '%PAYMENT%' THEN 'PAYMENT' WHEN e.action LIKE '%OCR%' THEN 'OCR_TASK'
+         WHEN e.action LIKE '%BILL%' THEN 'BILL' WHEN e.action LIKE '%TENANT%' THEN 'TENANT' ELSE 'USER' END AS aggregate_type,
+    coalesce(e.details->>'aggregateId',e.details->>'task',
+        CASE WHEN e.action IN ('BILL_DELETED','BILLS_BATCH_DELETED','ADMIN_BILLS_BATCH_DELETED')
+              THEN 'batch:legacy-'||e.id::text
+             WHEN e.action LIKE '%TENANT%' THEN e.tenant_id ELSE e.resource_id::text END) AS aggregate_id
+    FROM audit_events e LEFT JOIN reversals r ON e.tenant_id=r.tenant_id AND e.resource_id=r.payment_id
+        AND e.action IN ('PAYMENT_REVERSED','ADMIN_PAYMENT_REVERSED')";
 const LEDGER:&str="SELECT p.id,p.tenant_id,p.bill_id,p.amount_cents::numeric/100 AS amount,p.method,p.paid_at,
     CASE WHEN r.payment_id IS NULL THEN 'ACTIVE' ELSE 'REVERSED' END AS status,r.reason,r.reversed_at
     FROM payments p LEFT JOIN reversals r ON (p.tenant_id,p.bill_id,p.id)=(r.tenant_id,r.bill_id,r.payment_id)";
@@ -132,7 +149,7 @@ fn view(path: &str) -> Result<View> {
             ],
             filters: &[
                 ("tenantId", "租户"),
-                ("keyword", "编号、路线、托运人或标签"),
+                ("keyword", "编号或托运人"),
                 ("status", "收款状态"),
                 ("deletion", "删除状态"),
             ],
@@ -157,7 +174,9 @@ fn view(path: &str) -> Result<View> {
                 ("tags", "标签"),
                 ("status", "状态"),
                 ("deletion", "删除状态"),
-                ("delete_reason", "原因"),
+                ("deleted_at", "删除时间"),
+                ("deleted_by", "删除人 ID"),
+                ("delete_reason", "删除原因"),
                 ("updated_at", "更新时间"),
             ],
             filters: &[],
@@ -173,6 +192,7 @@ fn view(path: &str) -> Result<View> {
                 ("method", "方式"),
                 ("paid_at", "收款时间"),
                 ("status", "状态"),
+                ("reversed_at", "冲正时间"),
                 ("reason", "冲正原因"),
             ],
             filters: &[
@@ -226,7 +246,7 @@ fn view(path: &str) -> Result<View> {
                 &[
                     ("id", "事件"),
                     ("tenant_id", "租户"),
-                    ("actor", "身份"),
+                    ("actor", "操作者"),
                     ("action", "动作"),
                     ("aggregate_type", "对象"),
                     ("aggregate_id", "对象标识"),
@@ -239,8 +259,9 @@ fn view(path: &str) -> Result<View> {
                     ("id", "事件"),
                     ("created_at", "时间"),
                     ("tenant_id", "租户"),
-                    ("actor", "身份"),
+                    ("actor", "操作者"),
                     ("action", "动作"),
+                    ("aggregate_type", "对象"),
                     ("aggregate_id", "对象标识"),
                 ]
             },
@@ -372,6 +393,13 @@ fn apply<'a>(q: &mut QueryBuilder<'a, Postgres>, filter: &'a Filter, users: bool
         "aggregateType" => "aggregate_type",
         "aggregateId" => "aggregate_id",
         "status" | "deletion" if v.eq_ignore_ascii_case("ALL") => return,
+        "status" | "deletion" => {
+            q.push(" AND ")
+                .push(filter.name)
+                .push("=")
+                .push_bind(v.to_ascii_uppercase());
+            return;
+        }
         "keyword" => {
             q.push(" AND (");
             db::push_literal_match(q, "keyword", v);
@@ -425,12 +453,9 @@ pub(super) async fn page(app: &App, path: &str, params: &Params, csrf: String) -
     let spec = view(kind)?;
     let page = match param(params, "page") {
         "" => 0,
-        s => s
-            .parse::<i64>()
-            .ok()
-            .filter(|n| (0..=10000).contains(n))
-            .ok_or(Error::Invalid)?,
+        s => s.parse::<i64>().map_err(|_| Error::Invalid)?.clamp(0, 9999),
     };
+    let page = if detail.is_some() { 0 } else { page };
     let scope = &app.grant.scope;
     let filters: Vec<_> = spec
         .filters
@@ -441,59 +466,34 @@ pub(super) async fn page(app: &App, path: &str, params: &Params, csrf: String) -
             value: param(params, name).into(),
         })
         .collect();
-    let mut query = QueryBuilder::<Postgres>::new("SELECT to_jsonb(t),count(*) OVER() FROM (");
-    query.push(spec.source).push(") t WHERE true");
-    if kind == "/admin/maintenance" {
-        if scope.is_some() {
-            return Err(super::denied());
-        }
-    } else if let Some(tenant) = scope {
-        query.push(" AND tenant_id=").push_bind(tenant);
-    }
-    if let Some(id) = detail {
-        query
-            .push(" AND id=")
-            .push_bind(id.parse::<i64>().map_err(|_| missing())?);
-    }
-    for filter in &filters {
-        apply(&mut query, filter, kind == "/admin/users")
-    }
-    query
-        .push(if kind == "/admin/ocr" {
-            " ORDER BY created_at DESC,id DESC"
-        } else {
-            " ORDER BY id DESC"
-        })
-        .push(" LIMIT 20 OFFSET ")
-        .push_bind(page * 20);
-    let data: Vec<(Value, i64)> = query.build_query_as().fetch_all(&app.pool).await?;
-    if detail.is_some() && data.is_empty() {
-        return Err(missing());
-    }
-    let total = data.first().map_or(0, |r| r.1);
+    let page_size = if kind == "/admin/ocr" { 20 } else { 30 };
+    let selection = data::Selection {
+        kind,
+        source: spec.source,
+        scope: scope.as_deref(),
+        filters: &filters,
+        detail: detail
+            .map(|v| v.parse::<i64>().map_err(|_| missing()))
+            .transpose()?,
+    };
+    let mut tx = db::read(&app.pool).await?;
+    let (records, total) = selection.load(&mut tx, page, page_size).await?;
+    let related = if kind == "/admin/bill" {
+        data::bill_context(&mut tx, records.first().ok_or_else(missing)?).await?
+    } else {
+        vec![]
+    };
+    let cards = if kind == "/admin" {
+        data::dashboard(&mut tx, scope.as_deref()).await?
+    } else {
+        vec![]
+    };
+    tx.commit().await?;
     let operate = app.grant.operate;
-    let rows = data
+    let rows = records
         .into_iter()
-        .map(|(v, _)| row(kind, v, &spec, operate))
+        .map(|v| row(kind, v, &spec, operate))
         .collect();
-    let mut cards = vec![];
-    if path == "/admin" {
-        for (name, table) in [
-            ("租户", "tenants"),
-            ("用户", "accounts"),
-            ("账单", "bills"),
-            ("收款流水", "payments"),
-            ("识别任务", "ocr_tasks"),
-        ] {
-            let n = sqlx::query_scalar(&format!(
-                "SELECT count(tenant_id) FROM {table} WHERE ($1::text IS NULL OR tenant_id=$1)"
-            ))
-            .bind(scope)
-            .fetch_one(&app.pool)
-            .await?;
-            cards.push((name, n))
-        }
-    }
     Ok(Page {
         title: spec.title,
         url: path.into(),
@@ -507,7 +507,7 @@ pub(super) async fn page(app: &App, path: &str, params: &Params, csrf: String) -
         } else {
             String::new()
         },
-        next: if (page + 1) * 20 < total {
+        next: if (page + 1) * page_size < total {
             href(path, params, page + 1)
         } else {
             String::new()
@@ -517,6 +517,7 @@ pub(super) async fn page(app: &App, path: &str, params: &Params, csrf: String) -
         batch: path == "/admin/bills" && operate,
         key: uuid::Uuid::new_v4().to_string(),
         cards,
+        related,
         operate,
     })
 }

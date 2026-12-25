@@ -337,16 +337,22 @@ impl Request<'_> {
 
     async fn audit(&self, conn: &mut PgConnection, result: &Outcome) -> Result<()> {
         let (id, details) = match (self.command, result) {
-            (Command::Delete(cmd), Outcome::Deleted(ids)) => {
-                (ids[0], json!({"ids":ids,"reason":cmd.reason}))
-            }
+            (Command::Delete(cmd), Outcome::Deleted(ids)) => (
+                ids[0],
+                json!({"ids":ids,"reason":cmd.reason,"aggregateType":"BILL_BATCH",
+                    "aggregateId":super::lifecycle::batch_id(ids)}),
+            ),
             (Command::Restore { reason, .. }, Outcome::Saved(bill, _)) => {
                 (bill.id, json!({"reason":reason,"version":bill.version}))
             }
-            (_, Outcome::Saved(bill, Some(p))) => (
-                p.id,
-                json!({"billId":bill.id,"amount":p.amount_cents.number(),"method":p.method,"version":bill.version}),
-            ),
+            (_, Outcome::Saved(bill, Some(p))) => {
+                let mut details = json!({"billId":bill.id,"amount":p.amount_cents.number(),
+                    "method":p.method,"version":bill.version});
+                if let Command::Reverse { reason, .. } = self.command {
+                    details["reason"] = json!(reason);
+                }
+                (p.id, details)
+            }
             (_, Outcome::Saved(bill, None)) => {
                 (bill.id, json!({"code":bill.code,"version":bill.version}))
             }
