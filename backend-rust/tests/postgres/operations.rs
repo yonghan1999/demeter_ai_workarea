@@ -1,0 +1,498 @@
+use super::ocr::{Process, upload};
+use super::*;
+use reqwest::redirect::Policy;
+
+struct Console {
+    _process: Process,
+    client: Client,
+    base: String,
+    session: String,
+    csrf: String,
+}
+fn client() -> Client {
+    Client::builder()
+        .timeout(Duration::from_secs(6))
+        .redirect(Policy::none())
+        .build()
+        .unwrap()
+}
+fn form_token(html: &str) -> String {
+    html.split_once("name=\"_csrf\" value=\"")
+        .unwrap()
+        .1
+        .split('"')
+        .next()
+        .unwrap()
+        .to_string()
+}
+fn cookie(response: &Response) -> String {
+    let s = response.headers()["set-cookie"].to_str().unwrap();
+    assert!(s.contains("HttpOnly") && s.contains("Path=/admin") && s.contains("SameSite=Lax"));
+    s.split(';').next().unwrap().to_string()
+}
+fn address() -> String {
+    TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .to_string()
+}
+
+async fn launch(role: &str, scope: &str, access: &str, secret: &str) -> (Process, String) {
+    let bind = address();
+    let ops = address();
+    let probe = uuid::Uuid::new_v4().to_string();
+    let db = env::var(format!("DEMETER_TEST_{}", role.to_uppercase())).unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_demeter"));
+    command
+        .env_clear()
+        .env("DEMETER_DATABASE_URL", db)
+        .env("DEMETER_OCR_ROOT", env::var("DEMETER_OCR_ROOT").unwrap())
+        .env("DEMETER_ENV", "development")
+        .env("DEMETER_ROLE", role)
+        .env("DEMETER_BIND", &bind)
+        .env("DEMETER_MANAGEMENT", &ops)
+        .env("DEMETER_MANAGEMENT_TOKEN", &probe)
+        .env("TOKIO_WORKER_THREADS", "2");
+    if role == "admin" {
+        command
+            .env("DEMETER_ADMIN_ACCESS_TOKEN", secret)
+            .env("DEMETER_ADMIN_SCOPE", scope)
+            .env("DEMETER_ADMIN_ACCESS", access);
+    }
+    let mut child = Process(command.spawn().unwrap());
+    let http = client();
+    let ready = format!("http://{ops}/ready");
+    for _ in 0..100 {
+        assert!(child.0.try_wait().unwrap().is_none(), "{role} stopped");
+        if let Ok(res) = http.get(&ready).send().await {
+            assert_eq!(res.status(), 401);
+            assert_eq!(
+                http.get(&ready)
+                    .bearer_auth(&probe)
+                    .send()
+                    .await
+                    .unwrap()
+                    .status(),
+                200
+            );
+            return (child, format!("http://{bind}/admin"));
+        }
+        sleep(Duration::from_millis(40)).await;
+    }
+    panic!("startup timeout")
+}
+impl Console {
+    async fn new(scope: &str, access: &str) -> Self {
+        let key = uuid::Uuid::new_v4().to_string();
+        let (process, base) = launch("admin", scope, access, &key).await;
+        let http = client();
+        assert_eq!(http.get(&base).send().await.unwrap().status(), 303);
+        let path = format!("{base}/login");
+        let login = http.get(&path).send().await.unwrap();
+        let anonymous = cookie(&login);
+        let csrf = form_token(&login.text().await.unwrap());
+        let submit = || http.post(&path).header("Cookie", &anonymous);
+        assert_eq!(
+            submit()
+                .form(&[("accessToken", &key)])
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            403
+        );
+        let reply = submit()
+            .form(&[("_csrf", &csrf), ("accessToken", &key)])
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(reply.status(), 303);
+        let session = cookie(&reply);
+        let home = http
+            .get(&base)
+            .header("Cookie", &session)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(home.status(), 200);
+        let csrf = form_token(&home.text().await.unwrap());
+        Self {
+            _process: process,
+            client: http,
+            base,
+            session,
+            csrf,
+        }
+    }
+    fn get(&self, path: &str) -> RequestBuilder {
+        self.client
+            .get(format!("{}{path}", self.base))
+            .header("Cookie", &self.session)
+    }
+    async fn page(&self, path: &str) -> String {
+        let res = self.get(path).send().await.unwrap();
+        assert_eq!(res.status(), 200, "{path}");
+        assert_eq!(res.headers()["cache-control"], "no-store");
+        res.text().await.unwrap()
+    }
+    fn post(&self, path: &str, fields: &str) -> RequestBuilder {
+        self.client
+            .post(format!("{}{path}", self.base))
+            .header("Cookie", &self.session)
+            .header("Content-Type", "application/x-www-form-urlencoded")
+            .body(fields.to_string())
+    }
+    fn action(&self, path: &str, key: &str, extra: &str) -> RequestBuilder {
+        self.post(
+            path,
+            &format!(
+                "_csrf={}&reason=synthetic&idempotencyKey={key}&{extra}",
+                self.csrf
+            ),
+        )
+    }
+    async fn run(&self, path: &str, key: &str, extra: &str, status: u16) {
+        assert_eq!(
+            self.action(path, key, extra)
+                .send()
+                .await
+                .unwrap()
+                .status()
+                .as_u16(),
+            status,
+            "{path}"
+        );
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires scripts/sandbox.sh test"]
+async fn all_console_routes_and_tenant_access() {
+    let app = Server::new().await;
+    let a = app.token("console-a").await;
+    let b = app.token("console-b").await;
+    let user = send(app.get(&a, "/users/me"), 200).await;
+    let tenant = user["tenantId"].as_str().unwrap();
+    let uid = user["id"].as_i64().unwrap();
+    let mut data = bill();
+    data["shipper"] = json!("<script>demo</script>");
+    let x = send(app.post(&a, "/bills", "one", &data), 201).await["id"]
+        .as_i64()
+        .unwrap();
+    let y = app.create(&b, "one").await;
+    let admin = Console::new("*", "operate").await;
+    let scoped = Console::new(tenant, "operate").await;
+    let read_only = Console::new(tenant, "read").await;
+    let del = format!("/bills/{x}/delete");
+    let restore = format!("/bills/{x}/restore");
+    assert_eq!(
+        admin
+            .post(&del, "idempotencyKey=x&reason=bad")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        403
+    );
+    assert_eq!(
+        admin
+            .post(&del, &format!("_csrf={}&idempotencyKey=x", admin.csrf))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        400
+    );
+    read_only.run(&del, "forbid", "", 403).await;
+    assert_eq!(
+        scoped
+            .get(&format!("/bills/{y}"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        404
+    );
+    scoped
+        .run(&format!("/bills/{y}/delete"), "outside", "", 404)
+        .await;
+    scoped
+        .run(
+            "/bills/batch-delete",
+            "mixed",
+            &format!("billIds={x}&billIds={y}"),
+            404,
+        )
+        .await;
+    assert_eq!(
+        send(app.get(&a, &format!("/bills/{x}")), 200).await["version"],
+        0
+    );
+    let html = scoped.page("/bills?status=UNPAID&keyword=demo").await;
+    assert!(html.contains("demo") && !html.contains("<script>demo") && !html.contains("测试车队"));
+    let task = send(upload(&app, &a, "failed", "internal-hint", false), 202).await;
+    let ocr = task["id"].as_str().unwrap();
+    sqlx::query("UPDATE ocr_tasks SET status='failed',completed_at=now() WHERE public_id=$1")
+        .bind(ocr)
+        .execute(&app.db)
+        .await
+        .unwrap();
+    for path in [
+        "/admin.css",
+        "/admin.js",
+        "/tenants?status=ACTIVE",
+        "/users?keyword=1",
+        "/audit",
+        "/bills",
+        "/payments",
+        "/payment-reconciliation",
+        "/maintenance",
+        "/ocr?status=FAILED",
+    ] {
+        let html = admin.page(path).await;
+        assert!(!html.contains("internal-hint") && !html.contains("fake-console-a"));
+    }
+    admin.page(&format!("/bills/{x}")).await;
+    let profile = scoped.page("/users?keyword=fake-console-a").await;
+    assert!(profile.contains("fake-con…"));
+    let retry = format!("/ocr/{ocr}/retry");
+    admin.run(&retry, "retry", "", 303).await;
+    admin.run(&retry, "retry", "", 303).await;
+    assert_eq!(
+        send(app.get(&a, &format!("/ocr/tasks/{ocr}")), 200).await["status"],
+        "pending"
+    );
+    // Keep this fixture out of the independent worker competition.
+    sqlx::query("UPDATE ocr_tasks SET status='failed',completed_at=now() WHERE public_id=$1")
+        .bind(ocr)
+        .execute(&app.db)
+        .await
+        .unwrap();
+    admin.run(&del, "delete", "", 303).await;
+    admin.run(&del, "delete", "", 303).await;
+    admin
+        .run(&format!("/bills/{y}/delete"), "delete", "", 409)
+        .await;
+    admin.run(&restore, "undo", "", 303).await;
+    let both = format!("billIds={y}&billIds={x}&billIds={x}");
+    admin.run("/bills/batch-delete", "batch", &both, 303).await;
+    admin
+        .run(
+            "/bills/batch-delete",
+            "batch",
+            &format!("billIds={x}&billIds={y}"),
+            303,
+        )
+        .await;
+    send(app.get(&a, &format!("/bills/{x}")), 404).await;
+    send(app.get(&b, &format!("/bills/{y}")), 404).await;
+    let events:Vec<i64>=sqlx::query_scalar("SELECT id FROM audit_events WHERE action='ADMIN_BILLS_BATCH_DELETED' AND actor_kind='admin' AND user_id IS NULL").fetch_all(&app.db).await.unwrap();
+    assert_eq!(events.len(), 2);
+    assert!(
+        admin
+            .page(&format!("/audit/{}", events[0]))
+            .await
+            .contains("synthetic")
+    );
+    for (kind, who, off, on) in [
+        ("users", uid.to_string(), "disable", "enable"),
+        ("tenants", tenant.into(), "suspend", "activate"),
+    ] {
+        let target = format!("/{kind}/{who}");
+        let t = app.token("console-a").await;
+        admin.run(&format!("{target}/{off}"), off, "", 303).await;
+        send(app.get(&t, "/users/me"), 401).await;
+        send(app.get(&b, "/users/me"), 200).await;
+        admin.run(&format!("{target}/{on}"), on, "", 303).await;
+        let t = app.token("console-a").await;
+        admin
+            .run(&format!("{target}/revoke-sessions"), kind, "", 303)
+            .await;
+        send(app.get(&t, "/users/me"), 401).await;
+    }
+    admin.run("/logout", "exit", "", 303).await;
+    assert_eq!(admin.get("/bills").send().await.unwrap().status(), 303);
+    admin.run(&restore, "after-logout", "", 403).await;
+    let mut status = 0;
+    for _ in 0..10 {
+        status = admin
+            .post("/login", "accessToken=bad")
+            .send()
+            .await
+            .unwrap()
+            .status()
+            .as_u16()
+    }
+    assert_eq!(status, 429);
+}
+
+#[tokio::test]
+#[ignore = "requires scripts/sandbox.sh test"]
+async fn admin_reversal_and_user_payment_share_the_bill_lock() {
+    let app = Server::new().await;
+    let token = app.token("concurrent-admin").await;
+    let id = app.create(&token, "concurrent").await;
+    let payment = send(app.payment(&token, id, "original", "70"), 201).await;
+    let pid = payment["id"].as_i64().unwrap();
+    let admin = Console::new("*", "operate").await;
+    let path = format!("/payments/{pid}/reverse");
+    let args = format!("billId={id}");
+    let mut blocker = app.db.begin().await.unwrap();
+    sqlx::query("SELECT FROM bills WHERE id=$1 FOR UPDATE")
+        .bind(id)
+        .execute(&mut *blocker)
+        .await
+        .unwrap();
+    let reverse = tokio::spawn(admin.action(&path, "reverse", &args).send());
+    timeout(Duration::from_millis(1400), async {
+        loop {
+            let admin_waiting: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT FROM pg_locks l JOIN pg_stat_activity a USING(pid)
+                WHERE a.usename='sandbox_admin' AND NOT l.granted)",
+            )
+            .fetch_one(&app.db)
+            .await
+            .unwrap();
+            if admin_waiting {
+                break;
+            }
+            sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let later = tokio::spawn(app.payment(&token, id, "later", "40").send());
+    wait_for_blocked(&app.db, 1).await;
+    blocker.commit().await.unwrap();
+    assert_eq!(reverse.await.unwrap().unwrap().status(), 303);
+    read(later.await.unwrap().unwrap(), 201).await;
+    admin.run(&path, "reverse", &args, 303).await;
+    let user_reverse = format!("/bills/{id}/payments/{pid}/reversal");
+    send(
+        app.post(&token, &user_reverse, "again", &json!({"reason":"double"})),
+        409,
+    )
+    .await;
+    let result = send(app.get(&token, &format!("/bills/{id}")), 200).await;
+    assert_eq!(result["version"], 3);
+    assert_eq!(result["paidAmount"].to_string(), "40.00");
+    let counts:(i64,i64)=sqlx::query_as("SELECT (SELECT count(*) FROM reversals WHERE payment_id=$1 AND created_by IS NULL),
+        (SELECT count(*) FROM audit_events WHERE action='ADMIN_PAYMENT_REVERSED' AND resource_id=$1)").bind(pid).fetch_one(&app.db).await.unwrap();
+    assert_eq!(counts, (1, 1));
+}
+
+#[tokio::test]
+#[ignore = "requires scripts/sandbox.sh test"]
+async fn maintenance_mutex_retention_and_reconciliation_alerts() {
+    let app = Server::new().await;
+    let token = app.token("maintenance").await;
+    let id = app.create(&token, "reconcile").await;
+    let user = send(app.get(&token, "/users/me"), 200).await;
+    let tenant = user["tenantId"].as_str().unwrap();
+    let task = send(upload(&app, &token, "old", "", false), 202).await;
+    let public = task["id"].as_str().unwrap();
+    sqlx::query("UPDATE ocr_tasks SET status='failed',completed_at=now()-interval '31 days' WHERE public_id=$1").bind(public).execute(&app.db).await.unwrap();
+    let dir = std::path::PathBuf::from(env::var("DEMETER_OCR_ROOT").unwrap());
+    let file = std::fs::read_dir(&dir)
+        .unwrap()
+        .flatten()
+        .find(|f| f.file_name().to_string_lossy().contains(public))
+        .unwrap()
+        .path();
+    let orphan = dir.join(format!("{}-{}.image", "a".repeat(64), uuid::Uuid::new_v4()));
+    std::fs::File::create_new(&orphan)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() - Duration::from_secs(10000))
+        .unwrap();
+    let recent = dir.join(format!("{}-{}.image", "b".repeat(64), uuid::Uuid::new_v4()));
+    std::fs::File::create_new(&recent).unwrap();
+    let old = app.token("maintenance").await;
+    send(app.post(&old, "/auth/logout", "bye", &json!({})), 200).await;
+    sqlx::query("UPDATE sessions SET revoked_at=now()-interval '8 days' WHERE tenant_id=$1 AND revoked_at IS NOT NULL").bind(tenant).execute(&app.db).await.unwrap();
+    // A migrator-only fixture simulates an inconsistent manual import.
+    sqlx::query(
+        "INSERT INTO payments(tenant_id,bill_id,amount_cents,method,paid_at,created_by)
+        SELECT tenant_id,id,amount_cents+1,'cash',now(),created_by FROM bills WHERE id=$1",
+    )
+    .bind(id)
+    .execute(&app.db)
+    .await
+    .unwrap();
+    let mut held = app.db.begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('cleanup',73))")
+        .execute(&mut *held)
+        .await
+        .unwrap();
+    let (_p, _) = launch("maintenance", "", "", "").await;
+    let wait = |job: &'static str| {
+        let db = app.db.clone();
+        async move {
+            timeout(Duration::from_secs(5), async {
+                loop {
+                    let record: Option<(String, Option<String>, Value)> = sqlx::query_as(
+                        "SELECT status,alert,counts FROM maintenance_runs
+                    WHERE job=$1 AND finished_at IS NOT NULL ORDER BY id DESC LIMIT 1",
+                    )
+                    .bind(job)
+                    .fetch_optional(&db)
+                    .await
+                    .unwrap();
+                    if let Some(r) = record {
+                        return r;
+                    }
+                    sleep(Duration::from_millis(40)).await;
+                }
+            })
+            .await
+            .unwrap()
+        }
+    };
+    let (_, alert, counts) = wait("reconcile").await;
+    assert_eq!(alert.as_deref(), Some("LEDGER_MISMATCH"));
+    assert_eq!(counts["abnormal"], 1);
+    sleep(Duration::from_millis(180)).await;
+    let runs: i64 = sqlx::query_scalar("SELECT count(*) FROM maintenance_runs WHERE job='cleanup'")
+        .fetch_one(&app.db)
+        .await
+        .unwrap();
+    assert_eq!(runs, 0);
+    assert!(file.exists());
+    held.commit().await.unwrap();
+    let (_again, _) = launch("maintenance", "", "", "").await;
+    let (status, _, counts) = wait("cleanup").await;
+    assert_eq!(status, "SUCCEEDED");
+    assert_eq!(counts["images"], 1);
+    assert_eq!(counts["sessions"], 1);
+    assert!(!file.exists() && !orphan.exists() && recent.exists());
+    send(
+        app.post(
+            &token,
+            &format!("/ocr/tasks/{public}/retry"),
+            "retry",
+            &json!({}),
+        ),
+        400,
+    )
+    .await;
+    let admin = Console::new("*", "operate").await;
+    assert!(admin.page("/maintenance").await.contains("LEDGER_MISMATCH"));
+    admin
+        .run(&format!("/ocr/{public}/retry"), "expired", "", 409)
+        .await;
+    let db = PgPool::connect_with(options("DEMETER_TEST_MAINTENANCE", "sandbox_maintenance"))
+        .await
+        .unwrap();
+    assert!(
+        sqlx::query("UPDATE bills SET amount_cents=1")
+            .execute(&db)
+            .await
+            .is_err()
+    );
+    assert!(
+        sqlx::query("SELECT token_digest FROM sessions")
+            .fetch_all(&db)
+            .await
+            .is_err()
+    );
+}

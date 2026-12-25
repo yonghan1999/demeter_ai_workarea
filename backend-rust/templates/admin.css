@@ -1,0 +1,31 @@
+*{box-sizing:border-box}
+:root{font:15px/1.6 system-ui,sans-serif;color:#172f35;background:#f3f6f5;--teal:#096451}
+body{margin:0}a,summary{color:var(--teal);font-weight:600;cursor:pointer;text-underline-offset:4px}
+header,nav,footer,.bar,.metrics{display:flex;align-items:center;gap:20px;flex-wrap:wrap}
+header,nav,main{padding:16px 4vw}
+header{color:white;background:#14353a;overflow-wrap:anywhere}
+.brand{letter-spacing:.15em;text-decoration:none;font-weight:800}
+header .brand{color:white;margin-right:auto}
+header button{background:none;border:1px solid #86a6a2}
+nav{background:white;padding-block:0;gap:2vw}
+nav a{color:#4c6267;text-decoration:none;padding:14px 4px;border-bottom:3px solid transparent}
+nav [aria-current],nav a:hover{border-color:var(--teal);color:var(--teal)}
+main{max-width:1660px;margin:0 auto}
+h1{font-size:1.7rem}h2{font-size:1.1rem}
+.metrics article,.bar,.table,.login main{background:white;border:1px solid #dce6e4;border-radius:12px}
+.metrics article{padding:18px;min-width:130px;flex:1}
+b{display:block;font-size:2rem;font-variant-numeric:tabular-nums}
+input,button{font:inherit;border:1px solid #a7b7b5;background:white;border-radius:6px;padding:7px 10px}
+button{background:var(--teal);color:white;cursor:pointer;border-color:var(--teal);white-space:nowrap}
+button:hover{background:#134a40}
+.bar{padding:16px;margin-bottom:14px;align-items:flex-end}
+label{display:grid;gap:5px;color:#435c60;font-size:.9rem}
+.table{overflow:auto}table{width:100%;border-collapse:collapse;text-align:left;font-size:.92rem}
+th,td{border-bottom:1px solid #e7eeec;padding:14px;min-width:86px;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+th{background:#eaf1ef;color:#395655;white-space:nowrap}tr:hover{background:#f8fbfa}
+details form{min-width:180px;padding-block:10px}details button{margin-top:10px}
+footer,.empty{padding:24px 8px;color:#50696b}.empty{text-align:center}
+.login{display:grid;place-items:center;min-height:100vh;background:#14353a}
+.login main{padding:36px;width:min(92vw,420px)}.login button{margin-top:24px;width:100%}
+[role=alert]{color:#a5301f}
+@media(max-width:640px){header{gap:10px}header span{order:3;width:100%}.bar label,.bar button{width:100%}nav{gap:8px}nav a{padding-block:6px}}

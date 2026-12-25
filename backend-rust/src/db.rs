@@ -30,6 +30,12 @@ pub async fn connect(options: PgConnectOptions, kind: Kind) -> Result<PgPool> {
 }
 
 pub async fn ready(pool: &PgPool, kind: Kind) -> Result<()> {
+    let group = match kind {
+        Kind::Api => "demeter_app",
+        Kind::Worker => "demeter_worker",
+        Kind::Admin => "demeter_admin",
+        Kind::Maintenance => "demeter_maintenance",
+    };
     let safe: bool = sqlx::query_scalar(
         "SELECT current_setting('server_version_num')::int >= 160000
           AND NOT EXISTS (SELECT FROM pg_roles WHERE rolname=current_user
@@ -39,17 +45,45 @@ pub async fn ready(pool: &PgPool, kind: Kind) -> Result<()> {
           AND NOT has_schema_privilege('demeter','CREATE')
           AND NOT has_schema_privilege('public','CREATE')
           AND NOT has_table_privilege('demeter.flyway_schema_history','INSERT,UPDATE,DELETE')
-          AND NOT has_table_privilege('demeter.audit_events','SELECT')
+          AND NOT has_table_privilege('audit_events','DELETE,TRUNCATE')
+          AND NOT has_table_privilege('bills','DELETE,TRUNCATE')
+          AND NOT has_table_privilege('payments','DELETE,TRUNCATE')
+          AND NOT has_table_privilege('reversals','DELETE,TRUNCATE')
+          AND NOT EXISTS (SELECT FROM unnest(ARRAY['demeter_admin','demeter_app','demeter_worker','demeter_maintenance']) r
+                WHERE r<>$1 AND pg_has_role(current_user,r,'SET'))
+          AND pg_has_role(current_user,$1,'USAGE')
+          AND ($1='demeter_admin' OR NOT has_any_column_privilege('audit_events','SELECT'))
+          AND ($1='demeter_admin' OR NOT has_column_privilege('admin_sessions','token_digest','SELECT'))
+          AND ($1='demeter_app' OR NOT has_column_privilege('sessions','token_digest','SELECT'))
+          AND ($1='demeter_app' OR NOT has_column_privilege('accounts','open_id','SELECT'))
           AND NOT EXISTS (
               SELECT FROM unnest(ARRAY['payments','reversals','audit_events','commands']) t
               WHERE has_any_column_privilege(t,'UPDATE'))
-          AND has_table_privilege('ocr_tasks','SELECT')
-          AND NOT has_table_privilege('ocr_tasks','DELETE,TRUNCATE')"
-          ).fetch_one(pool).await?;
+          AND has_column_privilege('ocr_tasks','id','SELECT')
+          AND NOT has_table_privilege('ocr_tasks','DELETE,TRUNCATE')",
+    ).bind(group).fetch_one(pool).await?;
     if !safe {
         return Err(Error::Internal);
     }
     let check = match kind {
+        Kind::Admin => {
+            "SELECT has_table_privilege('admin_sessions','SELECT,INSERT')
+            AND has_column_privilege('tenants','active','UPDATE')
+            AND has_column_privilege('accounts','active','UPDATE')
+            AND has_column_privilege('sessions','revoked_at','UPDATE')
+            AND has_table_privilege('audit_events','SELECT')
+            AND has_column_privilege('reversals','reason','INSERT')
+            AND NOT has_any_column_privilege('payments','INSERT')
+            AND NOT has_column_privilege('bills','amount_cents','UPDATE')
+            AND NOT has_column_privilege('ocr_tasks','result','SELECT')"
+        }
+        Kind::Maintenance => {
+            "SELECT has_column_privilege('maintenance_runs','job','INSERT')
+            AND has_table_privilege('sessions','DELETE')
+            AND has_column_privilege('ocr_tasks','storage_deleted_at','UPDATE')
+            AND NOT has_any_column_privilege('bills','UPDATE')
+            AND NOT has_any_column_privilege('payments','INSERT')"
+        }
         Kind::Worker => {
             "SELECT pg_has_role(current_user,'demeter_worker','USAGE')
           AND NOT pg_has_role(current_user,'demeter_app','SET')

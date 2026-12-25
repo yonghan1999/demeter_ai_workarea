@@ -1,0 +1,63 @@
+name: Rust and PostgreSQL
+on:
+  push:
+    paths: ['backend-rust/**', 'backend/src/**', 'miniprogram/**', '.github/workflows/rust-ci.yml']
+  pull_request:
+    paths: ['backend-rust/**', 'backend/src/**', 'miniprogram/**', '.github/workflows/rust-ci.yml']
+
+permissions:
+  contents: read
+concurrency:
+  group: rust-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CARGO_BUILD_JOBS: 2
+      CARGO_PROFILE_DEV_DEBUG: 0
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Prepare stable Rust, PostgreSQL 16 and standalone Flyway
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy,rustfmt
+          rustup default stable
+          test -x /usr/lib/postgresql/16/bin/initdb || sudo apt-get install -y postgresql-16
+          echo "/usr/lib/postgresql/16/bin" >> "$GITHUB_PATH"
+          cd "$RUNNER_TEMP"
+          curl --fail --silent --show-error --location --retry 3 -o flyway.tgz https://repo.maven.apache.org/maven2/org/flywaydb/flyway-commandline/11.8.2/flyway-commandline-11.8.2-linux-x64.tar.gz
+          echo '66cb1221fbb467484b40d137e45d2a92a5a2e2a4f37b73c3aba3afd81b39d909  flyway.tgz' | sha256sum -c -
+          tar xzf flyway.tgz
+          echo "$RUNNER_TEMP/flyway-11.8.2" >> "$GITHUB_PATH"
+      - name: Rust, migrations, live processes, contract and restore
+        working-directory: backend-rust
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --all-targets --all-features -- -D warnings
+          cargo test --locked --all-features
+          scripts/sandbox.sh migration
+          scripts/sandbox.sh test
+          scripts/sandbox.sh restore
+          scripts/reference.sh
+      - name: Mini Program and repository checks
+        run: |
+          node --test --test-concurrency=1 miniprogram/tests/*.test.js
+          sh scripts/ai-harness-preflight.sh
+          sh scripts/ai-harness-verify.sh
+      - name: Verify local non-root image
+        working-directory: backend-rust
+        run: |
+          scripts/image.sh
+          test "$(docker image inspect -f '{{.Config.User}}' demeter-rust:local)" = '65532:65532'

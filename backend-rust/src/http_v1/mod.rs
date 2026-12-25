@@ -1,8 +1,7 @@
 mod bills;
 mod input;
+pub(crate) mod limit;
 mod ocr;
-use crate::ocr::storage::Storage;
-mod limit;
 mod output;
 mod problem;
 
@@ -11,6 +10,7 @@ use crate::{
     chain::BusinessChainExecutor,
     error::{Error, Result},
     identity::{self, Actor, wechat::Exchange},
+    ocr::storage::Storage,
 };
 use axum::{
     Extension, Json, Router,

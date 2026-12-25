@@ -3,31 +3,47 @@ use sha2::{Digest, Sha256};
 use std::{
     fs,
     io::{Read, Write},
-    os::unix::fs::{OpenOptionsExt, PermissionsExt},
+    os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     sync::Arc,
 };
 use uuid::Uuid;
 
 #[derive(Clone)]
-pub struct Storage(pub(crate) Arc<PathBuf>);
+pub struct Storage {
+    root: Arc<PathBuf>,
+    identity: (u64, u64),
+}
 
 impl Storage {
     pub fn open(root: PathBuf) -> Result<Self> {
         if !root.is_absolute() || root.canonicalize().ok().as_ref() != Some(&root) {
             return Err(Error::Internal);
         }
-        let storage = Self(Arc::new(root));
+        let meta = fs::symlink_metadata(&root).map_err(|_| Error::Internal)?;
+        let storage = Self {
+            root: Arc::new(root),
+            identity: (meta.dev(), meta.ino()),
+        };
         storage.probe()?;
         Ok(storage)
     }
 
-    pub fn probe(&self) -> Result<()> {
-        let meta = fs::symlink_metadata(&*self.0).map_err(|_| Error::Internal)?;
-        if !meta.is_dir() || meta.permissions().mode() & 0o077 != 0 {
+    // A vanished mount may expose a second, empty directory at the same path.
+    // Refuse to upload or mark documents deleted on that replacement volume.
+    pub fn root(&self) -> Result<&Path> {
+        let meta = fs::symlink_metadata(&*self.root).map_err(|_| Error::Internal)?;
+        if !meta.is_dir()
+            || meta.permissions().mode() & 0o077 != 0
+            || self.identity != (meta.dev(), meta.ino())
+        {
             return Err(Error::Internal);
         }
-        let test = self.0.join(format!(".probe-{}", Uuid::new_v4()));
+        Ok(&self.root)
+    }
+
+    pub fn probe(&self) -> Result<()> {
+        let test = self.root()?.join(format!(".probe-{}", Uuid::new_v4()));
         fs::File::create_new(&test)
             .and_then(|_| fs::remove_file(test))
             .map_err(|_| Error::Internal)
@@ -37,7 +53,7 @@ impl Storage {
     pub fn path(&self, tenant: &str, id: &str) -> Result<PathBuf> {
         let uuid = Uuid::parse_str(id).map_err(|_| Error::Internal)?;
         Ok(self
-            .0
+            .root()?
             .join(format!("{:x}-{uuid}.image", Sha256::digest(tenant))))
     }
 
@@ -95,5 +111,30 @@ impl Drop for PendingFile {
         {
             eprintln!("event=ocr_compensation_pending");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn replaced_volume_is_not_an_empty_store() {
+        let root = std::env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .join(Uuid::new_v4().to_string());
+        let previous = root.with_extension("previous");
+        let create = || {
+            fs::create_dir(&root).unwrap();
+            fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+        };
+        create();
+        let storage = Storage::open(root.clone()).unwrap();
+        fs::rename(&root, &previous).unwrap();
+        create();
+        assert!(storage.probe().is_err());
+        assert!(storage.path("t", &Uuid::new_v4().to_string()).is_err());
+        fs::remove_dir(root).unwrap();
+        fs::remove_dir(previous).unwrap();
     }
 }

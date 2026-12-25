@@ -196,7 +196,7 @@ async fn grants_schema_and_http_boundaries() {
     .fetch_one(&app.db)
     .await
     .unwrap();
-    assert_eq!(version, "3");
+    assert_eq!(version, "4");
     for sql in [
         "CREATE TABLE demeter.forbidden (n int)",
         "SELECT * FROM flyway_schema_history",
@@ -785,3 +785,6 @@ async fn local_midnight_does_not_split_transport_date_or_multiply_tags() {
 
 #[path = "postgres/ocr.rs"]
 mod ocr;
+
+#[path = "postgres/operations.rs"]
+mod operations;

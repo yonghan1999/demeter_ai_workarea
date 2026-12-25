@@ -1,4 +1,4 @@
-# Demeter Rust 单体 · 2B
+# Demeter Rust 单体 · 阶段 3
 
 一个 Cargo 包，业务进程为 `demeter`。生产使用独立 PostgreSQL、微信换码、OCR 共享私有卷和 Worker 侧 Qwen。仓库中的 Java 仅用于协议对照。此阶段不连接原 MySQL，不导入存量数据或旧会话，不切换入口。
 
@@ -97,12 +97,16 @@ PY
 ```sql
 CREATE ROLE demeter_app NOLOGIN;
 CREATE ROLE demeter_worker NOLOGIN;
+CREATE ROLE demeter_admin NOLOGIN;
+CREATE ROLE demeter_maintenance NOLOGIN;
+CREATE ROLE demeter_console_runner LOGIN IN ROLE demeter_admin;
+CREATE ROLE demeter_maintenance_runner LOGIN IN ROLE demeter_maintenance;
 CREATE ROLE demeter_ocr_runner LOGIN IN ROLE demeter_worker;
 CREATE ROLE demeter_runner LOGIN IN ROLE demeter_app;
 CREATE ROLE demeter_migrator LOGIN;
 CREATE DATABASE demeter_rust;
 REVOKE ALL ON DATABASE demeter_rust FROM PUBLIC;
-GRANT CONNECT ON DATABASE demeter_rust TO demeter_migrator, demeter_app, demeter_worker;
+GRANT CONNECT ON DATABASE demeter_rust TO demeter_migrator, demeter_app, demeter_worker, demeter_admin, demeter_maintenance;
 ```
 
 在新库 `demeter_rust` 内另行执行。
@@ -127,7 +131,7 @@ scripts/flyway.sh validate
 
 ## 业务配置与运维
 
-业务进程只接收业务配置。通过密钥管理设施提供 DEMETER_DATABASE_URL、WECHAT_APP_ID、WECHAT_APP_SECRET，禁止输出实际值。连接串形式为 `postgresql://demeter_runner@db.example.invalid:5432/demeter_rust?sslmode=verify-full`，按环境注入认证和信任根。
+所有生产角色还需分别注入至少 32 个可见 ASCII 字符的随机 DEMETER_MANAGEMENT_TOKEN，探针客户端使用 Authorization Bearer 头。管理地址必须是独立回环端口。生产配置默认生效，开发替身只限隔离沙箱。API 只接收自身配置。通过密钥管理设施提供 DEMETER_DATABASE_URL、WECHAT_APP_ID、WECHAT_APP_SECRET，禁止输出实际值。连接串形式为 `postgresql://demeter_runner@db.example.invalid:5432/demeter_rust?sslmode=verify-full`，按环境注入认证和信任根。
 
 ```sh
 cargo build --locked --release
@@ -141,11 +145,11 @@ export DEMETER_BIND=127.0.0.1:3100 DEMETER_MANAGEMENT=127.0.0.1:3101
 - `GET /health` 检查进程，`GET /ready` 检查数据库连通、版本和关键权限，异常返回 503。二者只在独立回环端口暴露，不应由公网入口转发。业务进程提供 HTTP/1，由受信 HTTPS 入口终止 TLS。日志仅记录安全的请求 ID、路由模板、状态和耗时，不记录查询串、身份凭证、原文或 SQL 参数。
 - Axum、Tokio、Serde/serde_json、chrono 随二进制交付。SQLx 使用最多 8 个 PostgreSQL 连接，获取连接超时 4 秒，锁等待 2 秒，语句超时 6 秒。PostgreSQL 需要独立备份、恢复演练、磁盘和连接监控。Flyway CLI 和 JVM 只用于迁移或测试。
 - reqwest 使用 rustls，换码只访问微信官方 HTTPS 接口，禁止重定向，连接和总超时分别为 3 秒和 6 秒。需允许访问 api.weixin.qq.com:443，保护代理日志中的敏感参数。getrandom、base64、sha2 使用系统随机源生成 32 字节令牌，仅持久化 SHA-256 摘要。会话有效期 30 天，每账号最多 10 个活跃会话。
-- JSON 请求体上限 64 KiB，读取超时 10 秒。登录按直连 IP 每分钟 10 次，其他请求按已验证账号或匿名 IP 每分钟 600 次。限流在单进程内，重启会重置。不信任客户端转发头，反向代理后登录可能共用 IP 配额，应在受信入口配合限流。当前没有自动清理任务，需监控会话、幂等、审计和流水增长量。
+- JSON 请求体上限 64 KiB，读取超时 10 秒。登录按直连 IP 每分钟 10 次，其他请求按已验证账号或匿名 IP 每分钟 600 次。限流在单进程内，重启会重置。不信任客户端转发头，反向代理后登录可能共用 IP 配额，应在受信入口配合限流。维护角色清理过期会话。需监控幂等、审计和流水增长量。
 
 ## OCR 与 Worker
 
-API 与 Worker 分别运行同一个程序，使用独立登录角色和连接池。先挂载专用可读写的持久卷，各角色使用相同系统用户，绝对路径无符号链接，目录权限 0700，图片 0600。必须确认是同一个卷，再配 `DEMETER_OCR_SHARED=true`。启动和就绪检查都会试写，无法自动判断两台机器是否挂载了同一个卷。开发沙箱自动创建临时目录，`run` 只起 API，`test` 和 `reference.sh` 会另起 Worker 与回环替身。
+API 与 Worker 分别运行同一个程序，使用独立登录角色和连接池。先挂载专用可读写的持久卷，各角色使用相同系统用户，绝对路径无符号链接，目录权限 0700，图片 0600。必须确认是同一个卷，再配 `DEMETER_OCR_SHARED=true`。启动和就绪检查都会试写。进程记录目录的设备号和 inode，挂载被替换后拒绝处理并需检查后重启。不同主机是否挂载同一卷仍需人工确认。开发沙箱自动创建临时目录，`run` 只起 API，`test` 和 `reference.sh` 会另起 Worker 与回环替身。
 
 在独立进程里注入属于 demeter_worker 组的 DEMETER_DATABASE_URL 和 DASHSCOPE_API_KEY。不要向 API 注入供应商凭据，也不要向 Worker 注入微信凭据。生产示例使用不同的管理端口。
 
@@ -160,6 +164,39 @@ export DEMETER_OCR_ROOT=/srv/demeter/images DEMETER_OCR_SHARED=true DEMETER_OCR_
 - Worker 只向 dashscope.aliyuncs.com:443 发送本任务图片、提示、当前租户未删除账单的候选词和最近十个任务的说明。须评估供应商授权、隐私和成本。无重定向，不持久化原始响应。请求模型 qwen3-vl-plus，最多 4096 个输出 token。结果校验后按原顺序保存最多 100 条，金额走十进制，合并由小程序按原键调用建单和收款。
 - 上传同键比较内容摘要、媒体类型和去空格后的说明。失败时删除新对象，提交确认丢失时保留，按孤儿文件宽限期处理。原图路径由租户摘要与 UUID 生成，用户接口不提供下载或存储键。备份必须包括数据库和卷。
 
+## 管理台、维护与本地演练
+
+在 `backend-rust/` 执行 `scripts/sandbox.sh demo`，在交互提示中输入新建的临时口令（至少 32 个可见 ASCII 字符，无空格，勿输入真实凭据）。脚本新建数据库与图片卷，分别启动 4 个同版本进程。API 在 3100，管理台在 http://127.0.0.1:3103/admin ，探针分别在 3101、3102、3104、3105。可运行开头的合成示例后在管理台复核。上传只访问本机替身，固定返回两条合成候选。按 Ctrl+C 回收沙箱。
+
+| DEMETER_ROLE | 登录账号所属组 | 对外职责 |
+|---|---|---|
+| api | demeter_app | 21 个业务方法，不加载供应商密钥 |
+| worker | demeter_worker | 单进程逐个识别，不开放业务端口 |
+| admin | demeter_admin | 27 个管理操作，只绑定回环地址，不挂在公众 API 上 |
+| maintenance | demeter_maintenance | 定期清理和只读核账，无业务端口 |
+
+各角色独立进程使用自己的 DEMETER_DATABASE_URL 和探针口令，共用专用卷配置。进程不接收 Flyway 变量。生产管理进程须另注入至少 32 字符的独立随机 DEMETER_ADMIN_ACCESS_TOKEN，显式选择 DEMETER_ADMIN_ACCESS 为 read 或 operate，并设置 DEMETER_ADMIN_SCOPE 为指定公开租户串。授权所有租户须显式指定星号。管理端口仅经受信内网 HTTPS 入口或 VPN 访问，禁止公网转发，独立域名，入口移除不受信代理头，关闭请求体、查询参数和 Cookie 日志。示例为两个单独的进程，启动前分别注入其私有配置。
+
+```sh
+export DEMETER_ENV=production DEMETER_OCR_SHARED=true DEMETER_OCR_ROOT=/srv/demeter/images
+DEMETER_ROLE=admin DEMETER_BIND=127.0.0.1:3103 DEMETER_MANAGEMENT=127.0.0.1:3104 \
+  DEMETER_ADMIN_ACCESS=read DEMETER_ADMIN_SCOPE=example-tenant ./target/release/demeter
+```
+
+```sh
+export DEMETER_ENV=production DEMETER_OCR_SHARED=true DEMETER_OCR_ROOT=/srv/demeter/images
+DEMETER_ROLE=maintenance DEMETER_MANAGEMENT=127.0.0.1:3105 ./target/release/demeter
+```
+
+- Askama 在编译时生成 HTML 并转义数据，CSS/JS 同源随程序打包，form_urlencoded 解析重复的批量字段，subtle 用于固定时间比较。无独立前端构建服务。管理员登录每 IP 每分钟 10 次，登录和写操作核对 CSRF。会话 2 小时，数据库只存令牌和授权的摘要，生产 Cookie 限 /admin、Secure、HttpOnly、SameSite=Lax。业务命令要求可操作授权、原因、独立幂等键，按对象所属租户审计。管理台状态变更和撤销与登录、写事务共用租户授权锁。
+- 维护启动后先核账再清理，此后约每小时核账，每 6 小时清理。各任务持数据库会话级互斥锁，异常退出释放，下次标记中断记录。维护记录保留 180 天。过期或撤销超过 7 天的两类会话每次各清理最多 1000 条。完成超过 30 天的 OCR 原图先提交清理标记再删除，失败后下次续作。孤儿对象保留至少 2 小时。仅清理符合新格式的对象，单次两类各最多 1000 个。幂等键、审计和账务数据长期保留，避免旧命令再次入账。
+- 对账包含软删单，按分核对未冲正净额和收款减冲正的差，检查超收、负余额及超过 1 小时的积压。管理员可查 maintenance_runs。接入日志采集监控 alert、ocr_poll_failed、ocr_lease_lost，另对运行记录过期、任务耗时、磁盘、连接池和探针告警。未连接外部通知系统。
+- [手工映射、恢复与切换清单](ops/CUTOVER.md) 和 [只读 SQL](ops/reconcile.sql) 供负责人使用。准备好脚本不会自动切换入口。
+
+## 镜像和 CI
+
+在可信 Linux GNU 构建机执行 `scripts/image.sh`。需稳定 Rust、Docker、ldd、GNU install 和 Python 3。脚本按锁文件构建 release，仅将程序和当前平台必需的动态库放入临时上下文。scratch 镜像按 UID/GID 65532 运行，无 shell 或迁移工具。默认本地标签 demeter-rust:local，DEMETER_IMAGE 可覆盖。供应链检查需包含构建机运行库。部署前挂载属主匹配的独立持久卷，根文件系统只读，使用同网络命名空间的私有代理和探针，默认回环监听不可经普通端口映射访问。CI 见 `../.github/workflows/rust-ci.yml`，串行运行检查及本地构建，不发布镜像。
+
 ## 串行验证
 
 在 `backend-rust/` 下依次运行。普通 cargo test 会明确忽略需要专用实例的测试，下一条数据库测试命令单独执行这些用例。
@@ -171,6 +208,7 @@ cargo clippy --all-targets --all-features -- -D warnings
 cargo test --all-features
 scripts/sandbox.sh test
 scripts/sandbox.sh migration
+scripts/sandbox.sh restore
 scripts/reference.sh
 cd ..
 node --test --test-concurrency=1 miniprogram/tests/*.test.js
@@ -185,4 +223,4 @@ git diff --check
 - `tests/diff.py` 逐请求比较 142 个合成场景。动态映射用户、租户、账单、流水和会话，校验时间关联、字段类型、空值省略、状态码、错误文案、Location、ETag、请求追踪和禁缓存。覆盖登录及续期、建单、分页、编辑、收款、冲正、跨租户、重放、退出和错误分支。H2 对照只说明 Java HTTP 行为，不能验证数据库锁。
 - 本次仓库与附件缺少 `docs/RUST_MONOLITH_MIGRATION.md`、`docs/samples/rust-api-baseline.json` 和 `docs/samples/rust-ledger-prototype.sql`。无法逐条核对设计文本、原型或回放原 1–52 步。已按需求中给出的第 25、26、29 步语义分别验证旧编辑快照、原创建的当前实体和原收款的当前实体。第 1–24、27–28、30–52 步的原始内容与适用性未知。142 项合成对照独立计数。
 
-详见 [覆盖清单](COVERAGE.md)。对照脚本还需要 Node.js 22+，使用原小程序服务连接 Rust 回环实例测试草稿和筛选导出。管理台和维护任务均在本期范围外。没有做真机、真实微信、生产网络或切换验证。
+详见 [覆盖清单](COVERAGE.md)。对照脚本还需要 Node.js 22+，使用原小程序服务连接 Rust 回环实例测试草稿和筛选导出。管理与维护的覆盖项和差异也列在清单中。没有做真机、真实微信、生产网络或切换验证。

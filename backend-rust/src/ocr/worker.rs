@@ -45,7 +45,14 @@ async fn memory(pool: &PgPool, tenant: &str) -> Result<String> {
         ("destination", "目的地"),
         ("vehicle_cargo", "车型/货物"),
     ] {
-        let values:Vec<String>=sqlx::query_scalar(&format!("SELECT DISTINCT {field} FROM bills WHERE tenant_id=$1 AND deleted_at IS NULL AND {field} IS NOT NULL ORDER BY 1 LIMIT 100")).bind(tenant).fetch_all(pool).await?;
+        let sql = format!(
+            "SELECT DISTINCT {field} FROM bills WHERE tenant_id=$1 AND deleted_at IS NULL
+             AND {field} IS NOT NULL ORDER BY 1 LIMIT 100"
+        );
+        let values: Vec<String> = sqlx::query_scalar(&sql)
+            .bind(tenant)
+            .fetch_all(pool)
+            .await?;
         lines.push(format!("{name}候选: {}", values.join("、")));
     }
     let hints: Vec<String> = sqlx::query_scalar(

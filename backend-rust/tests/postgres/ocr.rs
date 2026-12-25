@@ -3,7 +3,13 @@ use axum::{Json, Router, http::StatusCode, routing::post};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use tokio::sync::{mpsc, oneshot};
 
-fn upload(app: &Server, token: &str, key: &str, hint: &str, oversize: bool) -> RequestBuilder {
+pub(super) fn upload(
+    app: &Server,
+    token: &str,
+    key: &str,
+    hint: &str,
+    oversize: bool,
+) -> RequestBuilder {
     let mut bytes=STANDARD.decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=").unwrap();
     if oversize {
         bytes[16..20].copy_from_slice(&10000_u32.to_be_bytes());

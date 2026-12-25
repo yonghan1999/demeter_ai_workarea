@@ -9,17 +9,23 @@ use crate::ocr::provider::Qwen;
 pub enum Role {
     Api(Exchange),
     Worker(Qwen),
+    Admin(crate::admin::Grant),
+    Maintenance,
 }
 #[derive(Clone, Copy)]
 pub enum Kind {
     Api,
     Worker,
+    Admin,
+    Maintenance,
 }
 impl Role {
     pub fn kind(&self) -> Kind {
         match self {
             Self::Api(_) => Kind::Api,
             Self::Worker(_) => Kind::Worker,
+            Self::Admin(_) => Kind::Admin,
+            Self::Maintenance => Kind::Maintenance,
         }
     }
 }
@@ -27,6 +33,7 @@ impl Role {
 pub struct Config {
     pub bind: SocketAddr,
     pub management: SocketAddr,
+    pub probe_key: Option<[u8; 32]>,
     pub database: PgConnectOptions,
     pub role: Role,
     pub root: std::path::PathBuf,
@@ -95,7 +102,27 @@ impl Config {
         if !development && get("DEMETER_OCR_SHARED").as_deref() != Some("true") {
             return Err("production requires shared OCR storage");
         }
-        let role = match get("DEMETER_ROLE").as_deref().unwrap_or("api") {
+        let probe_key = match get("DEMETER_MANAGEMENT_TOKEN") {
+            None if sandbox => None,
+            Some(key) if key.len() >= 32 && key.bytes().all(|b| b.is_ascii_graphic()) => {
+                Some(crate::admin::digest(&key))
+            }
+            _ if development => None,
+            _ => return Err("set a private management token"),
+        };
+        let role_name = get("DEMETER_ROLE").unwrap_or_else(|| "api".into());
+        if role_name != "api" && !bind.ip().is_loopback() {
+            return Err("non-API listeners must be loopback");
+        }
+        let role = match role_name.as_str() {
+            "admin" => {
+                let grant = crate::admin::Grant::load(&get, !development)?;
+                if Some(grant.key) == probe_key {
+                    return Err("separate management and admin authentication");
+                }
+                Role::Admin(grant)
+            }
+            "maintenance" => Role::Maintenance,
             "worker" => {
                 let provider = match get("DEMETER_OCR_PROVIDER").as_deref() {
                     Some("local") if sandbox => {
@@ -149,6 +176,7 @@ impl Config {
         Ok(Self {
             bind,
             management,
+            probe_key,
             database,
             role,
             root,
@@ -164,6 +192,7 @@ mod tests {
         let parse = |url: &str, other: Option<(&str, &str)>| {
             Config::parse(|key| match key {
                 "DEMETER_DATABASE_URL" => Some(url.to_owned()),
+                "DEMETER_MANAGEMENT_TOKEN" => Some("p".repeat(32)),
                 "DEMETER_OCR_ROOT" => Some("/images".into()),
                 "DEMETER_OCR_SHARED" => Some("true".into()),
                 "WECHAT_APP_ID" => Some(format!("wx{}", "x".repeat(16))),
@@ -224,6 +253,7 @@ mod roles {
                 "DEMETER_ROLE" => Some(role.into()),
                 "DEMETER_OCR_PROVIDER" => provider.map(str::to_string),
                 "DEMETER_DATABASE_URL" => Some("postgresql://worker@127.0.0.1/new".into()),
+                "DEMETER_MANAGEMENT_TOKEN" => Some("p".repeat(32)),
                 "DEMETER_OCR_ROOT" => Some("/images".into()),
                 "DEMETER_OCR_SHARED" => Some("true".into()),
                 "DASHSCOPE_API_KEY" => {

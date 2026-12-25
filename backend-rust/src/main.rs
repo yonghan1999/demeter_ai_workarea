@@ -1,3 +1,4 @@
+mod admin;
 mod billing;
 mod chain;
 mod config;
@@ -5,6 +6,7 @@ mod db;
 mod error;
 mod http_v1;
 mod identity;
+mod maintenance;
 mod ocr;
 
 use axum::{Json, Router, extract::State, http::StatusCode, routing::get};
@@ -44,6 +46,7 @@ async fn main() -> Result<(), &'static str> {
     let management = Router::new()
         .route("/health", get(async || Json(json!({"status":"UP"}))))
         .route("/ready", get(readiness))
+        .layer(axum::middleware::from_fn_with_state(cfg.probe_key, protect))
         .with_state(Health {
             pool: pool.clone(),
             storage: storage.clone(),
@@ -66,6 +69,22 @@ async fn main() -> Result<(), &'static str> {
                 .await
                 .map_err(|_| "API stopped")
             }
+            Role::Admin(grant) => {
+                let api = TcpListener::bind(cfg.bind)
+                    .await
+                    .map_err(|_| "admin bind failed")?;
+                let service = admin::router(pool, storage, grant);
+                axum::serve(
+                    api,
+                    service.into_make_service_with_connect_info::<SocketAddr>(),
+                )
+                .await
+                .map_err(|_| "admin stopped")
+            }
+            Role::Maintenance => {
+                maintenance::run(&pool, &storage).await;
+                Err("maintenance stopped")
+            }
             Role::Worker(provider) => {
                 ocr::worker::run(&pool, &storage, &provider).await;
                 Err("worker stopped")
@@ -77,4 +96,25 @@ async fn main() -> Result<(), &'static str> {
         _=axum::serve(ops,management)=>Err("management stopped"),
         _=tokio::signal::ctrl_c()=>Ok(()),
     }
+}
+
+async fn protect(
+    State(key): State<Option<[u8; 32]>>,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    use subtle::ConstantTimeEq;
+    if let Some(key) = key {
+        let supplied = request
+            .headers()
+            .get("authorization")
+            .and_then(|h| h.to_str().ok())
+            .and_then(|s| s.strip_prefix("Bearer "))
+            .unwrap_or_default();
+        if !bool::from(key.ct_eq(&admin::digest(supplied))) {
+            return StatusCode::UNAUTHORIZED.into_response();
+        }
+    }
+    next.run(request).await
 }

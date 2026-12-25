@@ -1,7 +1,4 @@
-use crate::{
-    error::{Error, Result},
-    identity::Actor,
-};
+use crate::error::{Error, Result};
 use sqlx::PgConnection;
 
 #[derive(serde::Serialize)]
@@ -36,11 +33,11 @@ impl Deletion {
         }
     }
 
-    pub(super) fn ids(&self) -> Vec<i64> {
+    pub(crate) fn ids(&self) -> Vec<i64> {
         self.ids.clone()
     }
 
-    pub(super) async fn lock(&self, conn: &mut PgConnection, tenant: &str) -> Result<()> {
+    pub(crate) async fn lock(&self, conn: &mut PgConnection, tenant: &str) -> Result<()> {
         // Lock including deleted rows so a waiting duplicate can recheck its key.
         sqlx::query(
             "SELECT id FROM bills WHERE tenant_id=$1 AND id=ANY($2) ORDER BY id FOR UPDATE",
@@ -52,7 +49,7 @@ impl Deletion {
         Ok(())
     }
 
-    pub(super) async fn check(&self, conn: &mut PgConnection, tenant: &str) -> Result<()> {
+    pub(crate) async fn check(&self, conn: &mut PgConnection, tenant: &str) -> Result<()> {
         let missing: Vec<i64> = sqlx::query_scalar(
             "SELECT n FROM unnest($2::bigint[]) n
             WHERE NOT EXISTS (SELECT FROM bills WHERE tenant_id=$1 AND id=n AND deleted_at IS NULL)
@@ -68,15 +65,20 @@ impl Deletion {
         Ok(())
     }
 
-    pub(super) async fn apply(&self, conn: &mut PgConnection, actor: &Actor) -> Result<()> {
+    pub(crate) async fn apply(
+        &self,
+        conn: &mut PgConnection,
+        tenant: &str,
+        user: Option<i64>,
+    ) -> Result<()> {
         let updated = sqlx::query(
             "UPDATE bills SET deleted_at=statement_timestamp(),deleted_by=$3,
             delete_reason=$4,updated_at=statement_timestamp(),updated_by=$3,version=version+1
             WHERE tenant_id=$1 AND id=ANY($2) AND deleted_at IS NULL",
         )
-        .bind(&actor.user.tenant_id)
+        .bind(tenant)
         .bind(&self.ids)
-        .bind(actor.user.id)
+        .bind(user)
         .bind(&self.reason)
         .execute(conn)
         .await?;
@@ -87,15 +89,20 @@ impl Deletion {
     }
 }
 
-pub(super) async fn restore(conn: &mut PgConnection, actor: &Actor, id: i64) -> Result<()> {
+pub(crate) async fn restore(
+    conn: &mut PgConnection,
+    tenant: &str,
+    user: Option<i64>,
+    id: i64,
+) -> Result<()> {
     let updated = sqlx::query(
         "UPDATE bills SET deleted_at=NULL,deleted_by=NULL,delete_reason=NULL,
         updated_at=statement_timestamp(),updated_by=$3,version=version+1
         WHERE tenant_id=$1 AND id=$2 AND deleted_at IS NOT NULL",
     )
-    .bind(&actor.user.tenant_id)
+    .bind(tenant)
     .bind(id)
-    .bind(actor.user.id)
+    .bind(user)
     .execute(conn)
     .await?;
     if updated.rows_affected() != 1 {

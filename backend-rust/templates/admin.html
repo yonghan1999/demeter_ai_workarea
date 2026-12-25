@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{{ title }} · Demeter 管理台</title><link rel="stylesheet" href="/admin/admin.css">
+<script src="/admin/admin.js" defer></script></head>
+<body>
+<header><a class="brand" href="/admin">DEMETER <small>管理台</small></a>
+<span>{{ scope }} · {% if operate %}可操作{% else %}只读{% endif %}</span>
+<form action="/admin/logout" method="post"><input type="hidden" name="_csrf" value="{{ csrf }}"><button>退出登录</button></form></header>
+<nav><a href="/admin">概览</a><a href="/admin/tenants">租户</a><a href="/admin/users">用户</a><a href="/admin/bills">账单</a>
+<a href="/admin/payments">流水</a><a href="/admin/payment-reconciliation">对账异常</a><a href="/admin/ocr">识别任务</a>
+<a href="/admin/audit">操作审计</a><a href="/admin/maintenance">维护运行</a></nav>
+<main><h1>{{ title }}</h1>
+{% if !cards.is_empty() %}<section class="metrics">{% for (label,n) in cards %}<article>{{ label }}<b>{{ n }}</b></article>{% endfor %}</section><h2>最近操作</h2>{% endif %}
+{% if !filters.is_empty() %}
+<form method="get" class="bar">
+{% for f in filters %}<label>{{ f.label }}<input name="{{ f.name }}" value="{{ f.value }}" maxlength="160" {% if f.name=="status" || f.name=="deletion" %}list="states"{% endif %}></label>{% endfor %}
+<button>查询</button><a href="{{ url }}">清空筛选</a></form>
+<datalist id="states"><option>ACTIVE</option><option>DISABLED</option><option>SUSPENDED</option><option>DELETED</option><option>UNPAID</option><option>PAID</option><option>PARTIALLY_PAID</option><option>REVERSED</option><option>FAILED</option><option>PENDING</option><option>RETRYING</option><option>PROCESSING</option><option>SUCCEEDED</option></datalist>
+{% endif %}
+{% if batch %}<form id="batch" action="/admin/bills/batch-delete" method="post" class="bar" data-confirm="删除所选账单">
+<input type="hidden" name="_csrf" value="{{ csrf }}"><input type="hidden" name="idempotencyKey" value="{{ key }}">
+<label>批量删除原因<input name="reason" required maxlength="240"></label><button>删除选中账单</button></form>{% endif %}
+<section class="table"><table>
+<thead><tr>{% if batch %}<th>选择</th>{% endif %}{% for col in columns %}<th>{{ col }}</th>{% endfor %}<th>操作</th></tr></thead>
+<tbody>{% for row in rows %}<tr>
+{% if batch %}<td>{% if row.select %}<input type="checkbox" form="batch" name="billIds" value="{{ row.id }}" aria-label="选择账单 {{ row.id }}">{% endif %}</td>{% endif %}
+{% for cell in row.cells %}<td>{% if loop.first && !row.link.is_empty() %}<a href="{{ row.link }}">{{ cell }}</a>{% else %}{{ cell }}{% endif %}</td>{% endfor %}
+<td>{% if !row.link.is_empty() %}<a href="{{ row.link }}">{% if title=="账单明细" %}查看流水{% else %}详情{% endif %}</a>{% endif %}
+{% for a in row.actions %}<details><summary>{{ a.title }}</summary>
+<form method="post" action="{{ a.url }}" data-confirm="{{ a.title }} · {{ row.id }}">
+<input type="hidden" name="_csrf" value="{{ csrf }}"><input type="hidden" name="idempotencyKey" value="{{ a.key }}">
+{% if !row.bill.is_empty() %}<input type="hidden" name="billId" value="{{ row.bill }}">{% endif %}
+<label>操作原因<input name="reason" required maxlength="240"></label><button>确认{{ a.title }}</button>
+</form></details>{% endfor %}</td></tr>{% endfor %}</tbody>
+</table>{% if rows.is_empty() %}<p class="empty">没有符合条件的记录</p>{% endif %}</section>
+<footer>共 {{ total }} 条 · 第 {{ page }} 页
+{% if !previous.is_empty() %}<a href="{{ previous }}">上一页</a>{% endif %}{% if !next.is_empty() %}<a href="{{ next }}">下一页</a>{% endif %}</footer>
+</main></body></html>

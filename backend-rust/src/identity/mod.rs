@@ -132,7 +132,16 @@ async fn bind_account(
     .fetch_optional(&mut *conn)
     .await?;
     if let Some((id, tenant_id, display_name, enabled)) = existing {
-        if !enabled {
+        authorization_lock(conn, &tenant_id).await?;
+        let available: bool = sqlx::query_scalar(
+            "SELECT a.active AND t.active FROM accounts a JOIN tenants t USING (tenant_id)
+             WHERE a.id=$1 AND a.tenant_id=$2",
+        )
+        .bind(id)
+        .bind(&tenant_id)
+        .fetch_one(&mut *conn)
+        .await?;
+        if !enabled || !available {
             return Err(Error::Unauthorized("The account is not available"));
         }
         return Ok((
@@ -258,6 +267,7 @@ impl Actor {
     /// Recheck after waiting for the business lock. Hold the session until commit
     /// so that logout and a write have an unambiguous order.
     pub async fn authorize_write(&self, conn: &mut PgConnection) -> Result<()> {
+        authorization_lock(conn, &self.user.tenant_id).await?;
         sqlx::query(
             "SELECT s.id FROM sessions s
             JOIN accounts a ON (a.tenant_id,a.id)=(s.tenant_id,s.user_id)
@@ -285,6 +295,7 @@ pub async fn nickname(pool: &PgPool, actor: Actor, name: String) -> Result<User>
             Ok(name.trim().to_string())
         })?
         .run(async |name| {
+            actor.authorize_write(&mut tx).await?;
             let previous: String = sqlx::query_scalar(
                 "SELECT display_name FROM accounts
                 WHERE tenant_id=$1 AND id=$2 AND active FOR UPDATE",
@@ -294,7 +305,6 @@ pub async fn nickname(pool: &PgPool, actor: Actor, name: String) -> Result<User>
             .fetch_optional(&mut *tx)
             .await?
             .ok_or(Error::Unauthorized("The account is not available"))?;
-            actor.authorize_write(&mut tx).await?;
             Ok((previous != name, name))
         })
         .await?
@@ -330,4 +340,14 @@ pub async fn nickname(pool: &PgPool, actor: Actor, name: String) -> Result<User>
         });
     tx.commit().await?;
     Ok(user)
+}
+
+// Serialize grants/revocation with login and ledger writes without giving API
+// identities UPDATE privilege on tenant state. A fresh statement follows the wait.
+async fn authorization_lock(conn: &mut PgConnection, tenant: &str) -> Result<()> {
+    sqlx::query("SELECT pg_advisory_xact_lock_shared(hashtextextended($1,42))")
+        .bind(tenant)
+        .execute(conn)
+        .await?;
+    Ok(())
 }

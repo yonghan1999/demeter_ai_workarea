@@ -25,3 +25,41 @@
 - Java 返回小写状态，但 GET 查询参数按枚举要求大写。实测小写 failed 为 400，已在 Rust 对齐，两个分支均保留测试。首次扩展单账号场景达到 Java 测试限流，改用单独的合成上传账号。
 - `tests/postgres/ocr.rs` 覆盖像素上限、落盘后审计失败补偿、并发同键上传、清理锁与重试、Worker 权限、两个进程竞争、租户记忆隔离、过期重领、迟到结果、503 退避、最后一次租约超时。原小程序服务在收到收款提交后模拟断网，再从合并日志继续，最终两单一笔 30.01 元收款。
 - 尚缺真实手机 HEIF/HEIC 兼容性、供应商识别质量和延迟、真实共享卷断连与恢复、原始 JSON 样本。合成 PNG 和本地协议替身不提供这些证据。
+
+## 阶段 3 管理台
+
+按 Java admin/api 中控制器的 HTTP 方法和路径计数，前缀 /admin。Askama 页面在独立管理进程提供，使用测试生成的口令和临时 Cookie。下表的 A、B、C 对应 `tests/postgres/operations.rs` 的 all_console_routes_and_tenant_access、admin_reversal_and_user_payment_share_the_bill_lock、maintenance_mutex_retention_and_reconciliation_alerts。测试直接请求实际服务，不依赖浏览器渲染。
+
+| 序号 | 方法 | 后缀 | 验证 |
+|---|---|---|---|
+| 1 | GET | /login | A 登录页、防伪字段 |
+| 2 | GET | /admin.css | A 同源样式 |
+| 3 | GET | /admin.js | A 同源交互 |
+| 4 | POST | /login | A 独立登录、CSRF、限流、Cookie 属性 |
+| 5 | POST | /logout | A 撤销后读写失效 |
+| 6 | GET | 空路径 | A 匿名重定向、概览 |
+| 7 | GET | /tenants | A 状态筛选 |
+| 8 | POST | /tenants/{id}/suspend | A 暂停后原会话被拒绝 |
+| 9 | POST | /tenants/{id}/activate | A 重新登录 |
+| 10 | POST | /tenants/{id}/revoke-sessions | A 全租户撤销 |
+| 11 | GET | /users | A 关键词、显示脱敏 |
+| 12 | POST | /users/{id}/disable | A 账号状态与其他租户 |
+| 13 | POST | /users/{id}/enable | A 重新登录 |
+| 14 | POST | /users/{id}/revoke-sessions | A 用户会话失效 |
+| 15 | GET | /bills | A 过滤与 HTML 转义 |
+| 16 | GET | /bills/{id} | A 越权 404 |
+| 17 | POST | /bills/{id}/delete | A 权限、原因、CSRF、重放和冲突 |
+| 18 | POST | /bills/batch-delete | A 整批回滚、全局授权下按租户审计 |
+| 19 | POST | /bills/{id}/restore | A 恢复与注销后拒绝 |
+| 20 | GET | /payments | A 流水页 |
+| 21 | GET | /payment-reconciliation | A 对账异常页 |
+| 22 | POST | /payments/{paymentId}/reverse | B 两个角色同时等锁、最新余额、重复冲正 |
+| 23 | GET | /ocr | A 失败筛选、不泄漏提示 |
+| 24 | POST | /ocr/{id}/retry | A 同键重试，C 清理后拒绝 |
+| 25 | GET | /maintenance | A 运行页，C 差额告警 |
+| 26 | GET | /audit | A 审计列表 |
+| 27 | GET | /audit/{id} | A 事件详情和原因 |
+
+C 还校验真实 advisory lock 互斥、已撤销会话过期清理、超期原图和孤儿文件清理、两小时内对象保留、超收一分告警与维护权限。恢复演练独立运行。没有在管理台发起后台任务。
+
+与旧管理台的明确差异包括独立进程与凭据、租户路径使用公开 tenantId、授权范围可固定一个租户、全局维护统计只允许全局范围、OpenID 支持脱敏前缀或完整值精确查找，不支持任意中段模糊匹配。页面采用新的服务端渲染样式，未对旧 HTML 逐字比较。冲突、拒绝和输入错误分别返回 409、403、400，成功用 303 重定向。需在目标浏览器通过 HTTPS 核对安全 Cookie、代理路径、确认框、窄屏表格和分页。

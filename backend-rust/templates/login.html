@@ -1,0 +1,11 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>登录 · Demeter 管理台</title><link rel="stylesheet" href="/admin/admin.css"></head>
+<body class="login"><main>
+<strong class="brand">DEMETER</strong><h1>管理台登录</h1>
+{% if error %}<p role="alert">访问口令无效，请重试。</p>{% endif %}
+<form action="/admin/login" method="post">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<label>管理访问口令<input type="password" name="accessToken" autocomplete="current-password" required></label>
+<button>登录</button></form>
+</main></body></html>

@@ -1,4 +1,4 @@
-mod lifecycle;
+pub(crate) mod lifecycle;
 mod money;
 mod query;
 pub mod search;
@@ -11,6 +11,7 @@ pub use money::Money;
 pub use query::{Filters, get, list_bills, list_payments};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
+pub(crate) use write::reverse;
 pub use write::{Outcome, execute};
 
 #[derive(Serialize)]

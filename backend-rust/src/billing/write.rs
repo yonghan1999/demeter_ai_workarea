@@ -193,11 +193,7 @@ impl Request<'_> {
             }
             Command::Pay { receipt, .. } => bill.amount_cents.accept(bill.paid, receipt.amount),
             Command::Reverse { payment, .. } => {
-                let row = query::payment(conn, self.tenant(), id, *payment).await?;
-                if row.reversed_at.is_some() {
-                    return Err(Error::Conflict("The payment has already been reversed"));
-                }
-                bill.paid.remaining(row.amount_cents)?;
+                validate_reversal(conn, self.tenant(), id, *payment, bill.paid).await?;
                 Ok(())
             }
             Command::Create(_) | Command::Restore { .. } | Command::Delete(_) => unreachable!(),
@@ -208,11 +204,11 @@ impl Request<'_> {
         let user = self.actor.user.id;
         let (bill_id, payment_id) = match self.command {
             Command::Delete(cmd) => {
-                cmd.apply(conn, self.actor).await?;
+                cmd.apply(conn, self.tenant(), Some(user)).await?;
                 return Ok(Outcome::Deleted(cmd.ids()));
             }
             Command::Restore { bill, .. } => {
-                super::lifecycle::restore(conn, self.actor, *bill).await?;
+                super::lifecycle::restore(conn, self.tenant(), Some(user), *bill).await?;
                 (*bill, None)
             }
             Command::Create(fields) => (self.save_bill(conn, None, fields).await?, None),
@@ -242,17 +238,7 @@ impl Request<'_> {
                 payment,
                 reason,
             } => {
-                sqlx::query(
-                    "INSERT INTO reversals(tenant_id,bill_id,payment_id,reason,created_by)
-                    VALUES ($1,$2,$3,$4,$5)",
-                )
-                .bind(self.tenant())
-                .bind(bill)
-                .bind(payment)
-                .bind(reason)
-                .bind(user)
-                .execute(&mut *conn)
-                .await?;
+                append_reversal(conn, self.tenant(), *bill, *payment, reason, Some(user)).await?;
                 (*bill, Some(*payment))
             }
         };
@@ -367,4 +353,54 @@ impl Request<'_> {
         };
         db::audit(conn, self.actor, self.command.action(), id, details).await
     }
+}
+
+async fn validate_reversal(
+    conn: &mut PgConnection,
+    tenant: &str,
+    bill: i64,
+    payment: i64,
+    paid: super::Money,
+) -> Result<()> {
+    let row = query::payment(conn, tenant, bill, payment).await?;
+    if row.reversed_at.is_some() {
+        return Err(Error::Conflict("The payment has already been reversed"));
+    }
+    paid.remaining(row.amount_cents)?;
+    Ok(())
+}
+async fn append_reversal(
+    conn: &mut PgConnection,
+    tenant: &str,
+    bill: i64,
+    payment: i64,
+    reason: &str,
+    user: Option<i64>,
+) -> Result<()> {
+    sqlx::query("INSERT INTO reversals(tenant_id,bill_id,payment_id,reason,created_by) VALUES ($1,$2,$3,$4,$5)")
+        .bind(tenant).bind(bill).bind(payment).bind(reason).bind(user).execute(conn).await?;
+    Ok(())
+}
+
+// The administrator also locks the tenant bill first, including soft-deleted bills.
+pub(crate) async fn reverse(
+    conn: &mut PgConnection,
+    tenant: &str,
+    bill: i64,
+    payment: i64,
+    reason: &str,
+) -> Result<()> {
+    let (paid, amount): (super::Money, super::Money) = sqlx::query_as(
+        "SELECT paid_cents,amount_cents FROM bill_balances WHERE tenant_id=$1 AND id=$2",
+    )
+    .bind(tenant)
+    .bind(bill)
+    .fetch_one(&mut *conn)
+    .await?;
+    amount.remaining(paid)?;
+    validate_reversal(conn, tenant, bill, payment, paid).await?;
+    append_reversal(conn, tenant, bill, payment, reason, None).await?;
+    sqlx::query("UPDATE bills SET version=version+1,updated_by=NULL,updated_at=statement_timestamp() WHERE tenant_id=$1 AND id=$2")
+        .bind(tenant).bind(bill).execute(conn).await?;
+    Ok(())
 }

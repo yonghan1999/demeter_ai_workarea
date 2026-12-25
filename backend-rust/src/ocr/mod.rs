@@ -161,12 +161,24 @@ pub async fn list(
 ) -> Result<(Vec<Task>, i64)> {
     let tenant = &actor.user.tenant_id;
     let mut tx = db::read(pool).await?;
-    let data=Chain::start(page).handle(Page::offset)?.run(async |offset|{
-        let count=sqlx::query_scalar("SELECT count(*) FROM ocr_tasks WHERE tenant_id=$1 AND ($2::text IS NULL OR status=$2)").bind(tenant).bind(&status).fetch_one(&mut *tx).await?;
-        let rows=sqlx::query_as("SELECT * FROM ocr_tasks WHERE tenant_id=$1 AND ($2::text IS NULL OR status=$2)
-            ORDER BY created_at DESC,id DESC LIMIT $3 OFFSET $4").bind(tenant).bind(&status).bind(page.size).bind(offset).fetch_all(&mut *tx).await?;
-        Ok((rows,count))
-    }).await?;
+    let data = Chain::start(page)
+        .handle(Page::offset)?
+        .run(async |offset| {
+            let count=sqlx::query_scalar(
+                "SELECT count(*) FROM ocr_tasks WHERE tenant_id=$1 AND ($2::text IS NULL OR status=$2)",
+            )
+            .bind(tenant).bind(&status).fetch_one(&mut *tx).await?;
+            // Exclude full candidate arrays, potentially 100 MiB per page.
+            let rows=sqlx::query_as(
+                "SELECT id,public_id,status,original_filename,content_type,size_bytes,digest,hint,
+                  attempt_count,max_attempts,error_code,error_message,started_at,completed_at,
+                  created_at,updated_at,cleanup_started_at,result-'bills' AS result
+                 FROM ocr_tasks WHERE tenant_id=$1 AND ($2::text IS NULL OR status=$2)
+                 ORDER BY created_at DESC,id DESC LIMIT $3 OFFSET $4",
+            )
+            .bind(tenant).bind(&status).bind(page.size).bind(offset).fetch_all(&mut *tx).await?;
+            Ok((rows,count))
+        }).await?;
     tx.commit().await?;
     data.finish(Ok)
 }
@@ -209,11 +221,31 @@ pub async fn enqueue(
         .store(tenant, &id, std::mem::take(&mut upload.bytes))
         .await?;
     let mut tx = db::write(pool).await?;
-    let inserted:Option<Task>=Chain::start(()).run(async |()|actor.authorize_write(&mut tx).await).await?
-        .run(async |()|Ok(sqlx::query_as("INSERT INTO ocr_tasks(tenant_id,created_by,public_id,upload_key,digest,original_filename,content_type,size_bytes,hint)
-            VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT (tenant_id,upload_key) DO NOTHING RETURNING *")
-            .bind(tenant).bind(actor.user.id).bind(&id).bind(&key).bind(digest.as_slice()).bind(&upload.name).bind(&upload.mime).bind(size).bind(&upload.hint)
-            .fetch_optional(&mut *tx).await?)).await?.into_inner();
+    let inserted: Option<Task> = Chain::start(())
+        .run(async |()| actor.authorize_write(&mut tx).await)
+        .await?
+        .run(async |()| {
+            let task = sqlx::query_as(
+                "INSERT INTO ocr_tasks(tenant_id,created_by,public_id,upload_key,digest,
+                   original_filename,content_type,size_bytes,hint)
+                 VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)
+                 ON CONFLICT (tenant_id,upload_key) DO NOTHING RETURNING *",
+            )
+            .bind(tenant)
+            .bind(actor.user.id)
+            .bind(&id)
+            .bind(&key)
+            .bind(digest.as_slice())
+            .bind(&upload.name)
+            .bind(&upload.mime)
+            .bind(size)
+            .bind(&upload.hint)
+            .fetch_optional(&mut *tx)
+            .await?;
+            Ok(task)
+        })
+        .await?
+        .into_inner();
     let Some(task) = inserted else {
         return previous(&mut tx, tenant, &key)
             .await?
@@ -311,7 +343,23 @@ pub async fn retry(
 }
 
 async fn reset(conn: &mut PgConnection, tenant: &str, id: i64) -> Result<Task> {
-    Ok(sqlx::query_as("UPDATE ocr_tasks SET status='pending',attempt_count=0,next_attempt_at=clock_timestamp(),
+    requeue(conn, tenant, id).await?;
+    Ok(
+        sqlx::query_as("SELECT * FROM ocr_tasks WHERE tenant_id=$1 AND id=$2")
+            .bind(tenant)
+            .bind(id)
+            .fetch_one(conn)
+            .await?,
+    )
+}
+
+pub(crate) async fn requeue(conn: &mut PgConnection, tenant: &str, id: i64) -> Result<()> {
+    let changed=sqlx::query("UPDATE ocr_tasks SET status='pending',attempt_count=0,next_attempt_at=clock_timestamp(),
         started_at=NULL,completed_at=NULL,error_code=NULL,error_message=NULL,updated_at=clock_timestamp(),version=version+1
-        WHERE tenant_id=$1 AND id=$2 RETURNING *").bind(tenant).bind(id).fetch_one(conn).await?)
+        WHERE tenant_id=$1 AND id=$2 AND status='failed' AND cleanup_started_at IS NULL")
+        .bind(tenant).bind(id).execute(conn).await?;
+    if changed.rows_affected() != 1 {
+        return Err(Error::Conflict("Task cannot be retried"));
+    }
+    Ok(())
 }
