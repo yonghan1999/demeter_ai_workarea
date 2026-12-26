@@ -41,6 +41,8 @@ Codex 的团队配置与生产使用规范见 `docs/AI_ASSISTED_DEVELOPMENT.md`�
 
 项目功能、运营流程、开发入门和 AI 阅读索引见 [`docs/mdbook/`](docs/mdbook/README.md)。
 
+交互设计见[开发记录](docs/DESIGN_INTERACTION_REVIEW.md)。下载[货运账本 HTML 原型](docs/prototypes/Demeter-scroll.html) 后可在浏览器中离线体验。
+
 ## 调试记录
 
 - 设计基准：Figma 393 x 853 正式 Flow 画板

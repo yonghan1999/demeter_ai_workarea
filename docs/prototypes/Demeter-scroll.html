@@ -1,0 +1,498 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>Demeter · 货运账本体验原型</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#edf1f7;color:#121d36;font-family:Inter,-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;-webkit-font-smoothing:antialiased}
+main{display:flex;align-items:center;justify-content:center;gap:clamp(58px,9vw,155px);height:100dvh;min-height:540px;overflow:hidden}
+aside{width:305px}h1{font-size:40px;margin:13px 0;letter-spacing:-1.6px}small{letter-spacing:2.5px;font-weight:750;color:#244fe5}p{font-size:15px;color:#5c6a80;line-height:1.8;margin:0 0 25px}
+button,select{font:inherit;cursor:pointer;color:inherit;border:0;background:transparent}aside button{border-bottom:1px solid #d4dce9;text-align:left;font-size:16px;font-weight:600;padding:16px 0;width:100%}aside button:hover,aside button.active{color:#244fe5}aside b{margin-right:16px;font:14px monospace;color:#687d9d}aside i{float:right;font-style:normal}select{margin:30px 0 16px;background:white;border-radius:10px;padding:12px;width:100%;font-size:14px}
+#status{font-size:13px;line-height:1.8;color:#5c6a80;min-height:50px}#mobile{display:none}
+#wrap{position:relative}#phone{position:absolute;top:0;left:0;transform-origin:top left;width:393px;height:853px;border-radius:38px;overflow:hidden;box-shadow:0 0 0 8px #111a2c,0 22px 75px #172b5533;background:white;user-select:none}#phone *{scrollbar-width:none;flex-shrink:0}#phone *::-webkit-scrollbar{display:none}
+[data-go]{cursor:pointer;transition:filter .13s,background-color .16s} [data-go]:active{filter:brightness(.93)} [data-go]:focus-visible{outline:2px dashed #fc8742}
+.hint [data-go]{outline:2px dashed #f48630;outline-offset:-2px;background-color:#ff932921!important}
+@keyframes show{from{opacity:.55;transform:translateY(3px)}to{opacity:1;transform:none}}
+@media(max-width:760px){main{min-height:0;gap:0}aside{display:none}#mobile{display:flex;position:fixed;bottom:7px;left:0;right:0;justify-content:center;gap:16px}#mobile button{background:#fff;border-radius:25px;padding:6px 15px;font-size:13px}#wrap{margin-bottom:45px}#phone{border-radius:22px;box-shadow:0 10px 32px #172b551e}}
+@media(max-height:704px){aside{transform:scale(.8)}}
+</style><main><aside><small>DEMETER　 /　 体验原型</small><h1>货运账本</h1><p>每一趟运费，从记账到结清。<br>上滑账单收起金额，回到顶部展开。</p>
+<section id="menu"></section><select id="choose" aria-label="查看全部界面"></select><div id="status">点击空白处显示可操作区域。<br>示例数据，不会记账、扣款或发送文件。</div></aside><section id="wrap"><div id="phone"></div></section><div id="mobile"><button onclick="jump('home')">账本首页</button><button onclick="hints()">显示热区</button><button onclick="back()">上一步</button></div></main>
+<script>
+const art='data:image/png;base64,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',icons={"back":"<svg width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" xmlns=\"http://www.w3.org/2000/svg\">  <path d=\"M15 18L9 12L15 6\" stroke=\"#3D5275\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg>","branch":"<svg width=\"20\" height=\"20\" viewBox=\"0 0 20 20\" fill=\"none\" xmlns=\"http://www.w3.org/2000/svg\">  <circle cx=\"5\" cy=\"4\" r=\"2\" stroke=\"white\" stroke-width=\"1.6\"/>  <circle cx=\"15\" cy=\"16\" r=\"2\" stroke=\"white\" stroke-width=\"1.6\"/>  <circle cx=\"5\" cy=\"16\" r=\"2\" stroke=\"white\" stroke-width=\"1.6\"/>  <path d=\"M5 6V14M7 8H10C12.8 8 15 10.2 15 13V14\" stroke=\"white\" stroke-width=\"1.6\" stroke-linecap=\"round\"/></svg>","calendar":"<svg width=\"18\" height=\"18\" viewBox=\"0 0 18 18\" fill=\"none\" xmlns=\"http://www.w3.org/2000/svg\">  <rect x=\"2.5\" y=\"4\" width=\"13\" height=\"11.5\" rx=\"2\" stroke=\"#9AABBD\" stroke-width=\"1.3\"/>  <path d=\"M5.5 2.5V5.5M12.5 2.5V5.5M2.5 7H15.5M6 10H7M9 10H10M12 10H13M6 13H7M9 13H10\" stroke=\"#9AABBD\" stroke-width=\"1.3\" stroke-linecap=\"round\"/></svg>","camera":"<svg width=\"14\" height=\"14\" viewBox=\"0 0 14 14\" fill=\"none\" xmlns=\"http://www.w3.org/2000/svg\">  <path d=\"M8.46 2.33H5.54L4.08 4.08H2.33C1.69 4.08 1.17 4.61 1.17 5.25V10.5C1.17 11.14 1.69 11.67 2.33 11.67H11.67C12.31 11.67 12.83 11.14 12.83 10.5V5.25C12.83 4.61 12.31 4.08 11.67 4.08H9.92L8.46 2.33Z\" stroke=\"white\" stroke-width=\"1.17\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>  <circle cx=\"7\" cy=\"7.58\" r=\"1.75\" stroke=\"white\" stroke-width=\"1.17\"/></svg>","check":"<svg width=\"20\" height=\"20\" viewBox=\"0 0 20 20\" fill=\"none\" xmlns=\"http://www.w3.org/2000/svg\">  <path d=\"M16.66 5L7.5 14.16L3.33 10\" stroke=\"white\" stroke-width=\"2.08\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg>","clear":"<svg width=\"18\" height=\"18\" viewBox=\"0 0 18 18\" fill=\"none\" xmlns=\"http://www.w3.org/2000/svg\">  <circle cx=\"9\" cy=\"9\" r=\"8\" fill=\"#D6DDE8\"/>  <path d=\"M6.5 6.5L11.5 11.5M11.5 6.5L6.5 11.5\" stroke=\"white\" stroke-width=\"1.5\" stroke-linecap=\"round\"/></svg>","close":"<svg width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" xmlns=\"http://www.w3.org/2000/svg\">  <path d=\"M6 6L18 18M18 6L6 18\" stroke=\"#3D5275\" stroke-width=\"2\" stroke-linecap=\"round\"/></svg>","download-blue":"<svg width=\"20\" height=\"20\" viewBox=\"0 0 20 20\" fill=\"none\" xmlns=\"http://www.w3.org/2000/svg\">  <path d=\"M10 2.5V12.5M6.5 9.5L10 13L13.5 9.5M4 16.5H16\" stroke=\"#315AAF\" stroke-width=\"1.7\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg>","download":"<svg width=\"20\" height=\"20\" viewBox=\"0 0 20 20\" fill=\"none\" xmlns=\"http://www.w3.org/2000/svg\">  <path d=\"M10 2.5V12.5M6.5 9.5L10 13L13.5 9.5M4 16.5H16\" stroke=\"white\" stroke-width=\"1.7\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg>","filter":"<svg width=\"14\" height=\"14\" viewBox=\"0 0 14 14\" fill=\"none\" xmlns=\"http://www.w3.org/2000/svg\">  <path d=\"M5.83 11.67C5.83 11.88 5.95 12.08 6.16 12.19L7.32 12.77C7.71 12.96 8.17 12.68 8.17 12.25V8.17C8.17 7.88 8.27 7.6 8.47 7.38L12.68 2.72C13.02 2.35 12.75 1.75 12.25 1.75H1.75C1.25 1.75.98 2.35 1.32 2.72L5.53 7.38C5.73 7.6 5.83 7.88 5.83 8.17V11.67Z\" stroke=\"#3D5275\" stroke-width=\"1.17\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg>","history":"<svg width=\"20\" height=\"20\" viewBox=\"0 0 20 20\" fill=\"none\" xmlns=\"http://www.w3.org/2000/svg\">  <path d=\"M3.7 6.2A7 7 0 1 1 3 10\" stroke=\"#8C9BAE\" stroke-width=\"1.5\" stroke-linecap=\"round\"/>  <path d=\"M3.7 2.8V6.2H7.1M10 6V10L12.7 11.6\" stroke=\"#8C9BAE\" stroke-width=\"1.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg>","image":"<svg width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" xmlns=\"http://www.w3.org/2000/svg\">  <rect x=\"3\" y=\"4\" width=\"18\" height=\"16\" rx=\"2\" stroke=\"#B6C3D5\" stroke-width=\"1.8\"/>  <circle cx=\"9\" cy=\"9\" r=\"2\" stroke=\"#B6C3D5\" stroke-width=\"1.8\"/>  <path d=\"M4 17L9 12L13 16L16 13L21 18M17 2V8M14 5H20\" stroke=\"#B6C3D5\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg>","location":"<svg width=\"18\" height=\"18\" viewBox=\"0 0 18 18\" fill=\"none\" xmlns=\"http://www.w3.org/2000/svg\">  <path d=\"M9 16C11.8 13.5 14 10.9 14 7.5C14 4.7 11.8 2.5 9 2.5C6.2 2.5 4 4.7 4 7.5C4 10.9 6.2 13.5 9 16Z\" stroke=\"#9AABBD\" stroke-width=\"1.3\" stroke-linejoin=\"round\"/>  <circle cx=\"9\" cy=\"7.5\" r=\"1.8\" stroke=\"#9AABBD\" stroke-width=\"1.3\"/></svg>","person":"<svg width=\"18\" height=\"18\" viewBox=\"0 0 18 18\" fill=\"none\" xmlns=\"http://www.w3.org/2000/svg\">  <circle cx=\"9\" cy=\"6\" r=\"3\" stroke=\"#9AABBD\" stroke-width=\"1.4\"/>  <path d=\"M3.8 15C4.2 11.9 6 10.5 9 10.5C12 10.5 13.8 11.9 14.2 15\" stroke=\"#9AABBD\" stroke-width=\"1.4\" stroke-linecap=\"round\"/></svg>","pin":"<svg width=\"14\" height=\"14\" viewBox=\"0 0 14 14\" fill=\"none\" xmlns=\"http://www.w3.org/2000/svg\">  <path d=\"M7.35 12.72C8.44 11.78 11.67 8.75 11.67 5.83C11.67 3.26 9.58 1.17 7 1.17C4.42 1.17 2.33 3.26 2.33 5.83C2.33 8.75 5.56 11.78 6.65 12.72C6.85 12.87 7.15 12.87 7.35 12.72Z\" stroke=\"#9AABBD\" stroke-width=\"1.17\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>  <circle cx=\"7\" cy=\"5.83\" r=\"1.75\" stroke=\"#9AABBD\" stroke-width=\"1.17\"/></svg>","search":"<svg width=\"16\" height=\"16\" viewBox=\"0 0 16 16\" fill=\"none\" xmlns=\"http://www.w3.org/2000/svg\">  <circle cx=\"7.33\" cy=\"7.33\" r=\"5.33\" stroke=\"#A8B4C4\" stroke-width=\"1.33\"/>  <path d=\"M11.13 11.13L14 14\" stroke=\"#A8B4C4\" stroke-width=\"1.33\" stroke-linecap=\"round\"/></svg>","sliders":"<svg width=\"14\" height=\"14\" viewBox=\"0 0 14 14\" fill=\"none\" xmlns=\"http://www.w3.org/2000/svg\">  <path d=\"M12.25 2.33H8.17M5.83 2.33H1.75M12.25 7H7M4.67 7H1.75M12.25 11.67H9.33M7 11.67H1.75M8.17 1.17V3.5M4.67 5.83V8.17M9.33 10.5V12.83\" stroke=\"#3D5275\" stroke-width=\"1.17\" stroke-linecap=\"round\"/></svg>","sparkles":"<svg width=\"14\" height=\"14\" viewBox=\"0 0 14 14\" fill=\"none\" xmlns=\"http://www.w3.org/2000/svg\">  <path d=\"M5.8 9.04C5.75 8.84 5.64 8.66 5.49 8.51C5.34 8.36 5.16 8.26 4.96 8.2L1.38 7.28C1.1 7.2 1.1 6.8 1.38 6.72L4.96 5.8C5.36 5.69 5.69 5.36 5.8 4.96L6.72 1.38C6.8 1.1 7.2 1.1 7.28 1.38L8.2 4.96C8.31 5.36 8.64 5.69 9.04 5.8L12.62 6.72C12.9 6.8 12.9 7.2 12.62 7.28L9.04 8.2C8.64 8.31 8.31 8.64 8.2 9.04L7.28 12.62C7.2 12.9 6.8 12.9 6.72 12.62L5.8 9.04Z\" stroke=\"#3D5275\" stroke-width=\"1.17\" stroke-linejoin=\"round\"/>  <path d=\"M11.67 1.75V4.08M12.83 2.92H10.5M2.33 9.92V11.08M2.92 10.5H1.75\" stroke=\"#3D5275\" stroke-width=\"1.17\" stroke-linecap=\"round\"/></svg>","trash":"<svg width=\"20\" height=\"20\" viewBox=\"0 0 20 20\" fill=\"none\" xmlns=\"http://www.w3.org/2000/svg\">  <path d=\"M2.5 5H17.5M15.83 5V16.66C15.83 17.5 15 18.33 14.16 18.33H5.83C5 18.33 4.17 17.5 4.17 16.66V5M6.66 5V3.33C6.66 2.5 7.5 1.67 8.33 1.67H11.66C12.5 1.67 13.33 2.5 13.33 3.33V5M8.33 9.16V14.16M11.66 9.16V14.16\" stroke=\"white\" stroke-width=\"1.67\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg>","truck":"<svg width=\"18\" height=\"18\" viewBox=\"0 0 18 18\" fill=\"none\" xmlns=\"http://www.w3.org/2000/svg\">  <path d=\"M2 4H11V13H2V4ZM11 7H14L16 10V13H11V7Z\" stroke=\"#9AABBD\" stroke-width=\"1.3\" stroke-linejoin=\"round\"/>  <circle cx=\"5\" cy=\"13.5\" r=\"1.5\" fill=\"#F3F5F9\" stroke=\"#9AABBD\" stroke-width=\"1.2\"/>  <circle cx=\"13.5\" cy=\"13.5\" r=\"1.5\" fill=\"#F3F5F9\" stroke=\"#9AABBD\" stroke-width=\"1.2\"/></svg>"}
+const $=id=>document.getElementById(id),phone=$('phone'),deck={},pg=null,px=v=>v+'px',paint=c=>c;let taps=[],seq=0;
+const D='121D36',B='244FE5',G='5C6A80',L='E3E8EF',P='F3F6FA',W='FFFFFF',S='EAF0FF',T='08795C',J='E5F6EF',A='A1470E',Y='FFF1DF',R='C63830',Z='FFEEEC',U='D8E3FF',H='9BA9C0'
+function box(p,name,x,y,w,h,c,r=0){
+let n=document.createElement('div');n.id='el'+seq++;n.dataset.name=name;n.style.cssText='position:'+(p?.flex?'relative':'absolute')+';left:'+px(p?.flex?0:x)+';top:'+px(p?.flex?0:y)+';border-radius:'+px(r)+';'
+if(p)p.appendChild(n);let shape={x:'left',y:'top',width:'width',height:'height',topLeftRadius:'borderTopLeftRadius',topRightRadius:'borderTopRightRadius'}
+for(let [key,prop] of Object.entries(shape)) Object.defineProperty(n,key,{get:()=>parseFloat(n.style[prop]),set:v=>n.style[prop]=px(v)})
+n.resize=(w,h)=>{n.width=w;n.height=h};if(w)n.resize(w,h);
+n.rescale=k=>{n.style.transformOrigin='0 0';n.style.transform='scale('+k+')'}
+Object.defineProperties(n,{characters:{set:s=>n.innerText=s},fills:{set:a=>n.style[n.txt?'color':'background']=a.length?'#'+a[0]:'transparent'},opacity:{set:v=>n.style.opacity=v},visible:{set:v=>n.style.display=v?'':'none'},rotation:{set:v=>n.style.transform='rotate('+v+'deg)'},clipsContent:{set:v=>n.style.overflow=v?'hidden':'visible'},overflowDirection:{set:v=>n.style[v==='VERTICAL'?'overflowY':'overflowX']='auto'},letterSpacing:{set:v=>n.style.letterSpacing=px(v.value)},name:{set:v=>n.dataset.name=v,get:()=>n.dataset.name}})
+if(c)n.fills=[c];return n}
+function screen(k,name,r,col,c=W){let n=box(null,name,0,0,393,853,c);n.clipsContent=true;n.dataset.key=k;deck[k]=n;return n}
+function rect(p,x,y,w,h,c=L,r=0,name='分隔线'){return box(p,name,x,y,w,h,c,r)}
+function flow(p,n,x,y,w,h,gap=6,dir='HORIZONTAL',c=null,r=0,align='MIN'){let a=box(p,n,x,y,w,h,c,r);a.flex=true;Object.assign(a.style,{display:'flex',alignItems:'center',gap:px(gap),flexDirection:dir==='HORIZONTAL'?'row':'column',justifyContent:({CENTER:'center',MIN:'flex-start',MAX:'flex-end',SPACE_BETWEEN:'space-between'})[align]});return a}
+function stroke(n,c=L,w=1){n.style.boxShadow='inset 0 0 0 '+px(w)+' #'+c;return n}
+function shadow(n){n.style.boxShadow='0 7px 22px rgba(22,43,87,.07)';return n}
+function tx(p,s,x,y,z=15,wt=1,c=D,align='l',lh=0){let a=box(p,s,x,y);a.txt=true;Object.assign(a.style,{whiteSpace:'pre',fontFamily:wt===6?'monospace':wt>=3?'Arial,sans-serif':'inherit',fontWeight:[400,500,700,500,600,700,500,600][wt],fontSize:px(z),lineHeight:px(lh||Math.ceil(z*1.4)),textAlign:{l:'left',r:'right',c:'center'}[align],color:'#'+c,transform:align==='c'?'translateX(-50%)':align==='r'?'translateX(-100%)':''});a.textContent=s;return a}
+function go(n,d,anim='fade'){if(d)taps.push([n,d,anim]);return n}
+function child(p,k){let b=[...p.querySelectorAll('[data-name]')].find(n=>n.name===k);if(!b)throw Error(k);return b}
+function subst(p,k,v){let a=child(p,k);a.characters=v;return a}
+function ico(p,k,x,y,size=20,c=D){let a=box(p,k,x,y,size,size);a.innerHTML=icons[k].replace(/#[A-Fa-f0-9]{6}|white/g,'#'+c);let s=a.firstElementChild;s.setAttribute('width',size);s.setAttribute('height',size);return a}
+function arrow(p,x,y,c=G){ico(p,'back',x,y,18,c).rotation=180}
+function btn(p,s,x,y,w,d,mode='main',icon='',h=52){let [bg,c]=({main:[B,W],soft:[S,B],ghost:[P,D],danger:[R,W],off:[L,G]})[mode];let a=flow(p,s,x,y,w,h,7,'HORIZONTAL',bg,14,'CENTER');if(icon)ico(a,icon,0,0,22,c);tx(a,s,0,0,16,2,c).name='文案';return go(a,d)}
+function inst(p,k,x,y,name){let a=box(p,name||k,x,y,393,88)
+if(k==='art'){a.resize(246,154);a.style.backgroundImage='url('+art+')'}
+else if(k==='paper'){a.resize(485,388);a.style.background='linear-gradient(20deg,#614336,#947159 80%,#684632)';let b=box(a,'运输记录',19,28,447,335,'F6F0DE',3);b.style.transform='rotate(-3deg)';b.style.boxShadow='3px 4px 20px #25180280';tx(b,'运 输 记 录',223,25,23,2,'283F71','c');for(let [i,s] of ['日期　 托运人　　起点　　 终点　　 运费','6.18　 和丰粮油　嘉兴　　 南京　　 860','6.18　 平安物流　杭州　　 宁波　　 3600','6.17　 东海水产　宁波　　 上海　　 1420','6.17　 兴达五金　义乌　　 杭州　　 980'].entries()){rect(b,16,71+41*i,415,1,'99A5B6');tx(b,s,22,78+i*41,18,i?0:2,'203B74').style.fontFamily='KaiTi,serif'}for(let x of [16,79,185,271,357,431])rect(b,x,71,1,246,'99A5B6');rect(b,16,276,415,1,'99A5B6');rect(b,16,317,415,1,'99A5B6')}
+else if(k.startsWith('sys')){let dark=k==='sys1',c=dark?W:D;a.fills=[dark?B:W];num(a,'9:41',31,13,16,c,'l',7);for(let k=0;k<4;k++)rect(a,295+k*4.3,27-k*2.4,3.1,4+2.4*k,c,1);num(a,'5G',318,16,12,c,'l',7);stroke(box(a,'电池',343,19,24,12,null,3),c);rect(a,345,21,19,8,c,1);rect(a,368,23,2,4,c,1);let cap=stroke(box(a,'微信胶囊',294,48,87,32,null,18),dark?'7390F0':'D7DBE2');rect(cap,43,7,1,18,dark?'7390F0':L);for(let k=0;k<3;k++)rect(cap,13+k*7,14,4,4,c,2);stroke(box(cap,'关闭',57,8,16,16,null,9),c,1.7);rect(cap,62,13,6,6,c,3)}
+else if(k==='bar'){a.resize(393,34);rect(a,129,21,135,5,D,3)}
+else if(k==='dock'){a.resize(393,106);a.fills=[W];rect(a,0,0,393,1);inst(a,'bar',0,72);ico(a,'history',35,13,25,D);tx(a,'识别任务',48,43,13,1,D,'c');let t=box(a,'任务',54,9,18,18,'ED6924',9);num(t,'1',9,2,11,W,'c');btn(a,'手动记账',96,12,118,null,'soft');btn(a,'拍照记账',224,12,149,null,'main','camera')}
+else if(k==='input'||k==='search'){a.resize(353,k==='input'?54:44);a.fills=[P];a.flex=true;Object.assign(a.style,{borderRadius:'13px',display:'flex',alignItems:'center',padding:'0 14px',gap:'8px'});if(k==='input'){a.style.justifyContent='space-between';tx(a,'字段名',0,0,15,0,G);tx(a,'值',0,0,16,1)}else{ico(a,'search',0,0,19,G);tx(a,'搜托运人、单号或路线',0,0,14,0,G).name='搜索词'}}
+else if(k==='row'){a.resize(353,122);tx(a,'托运人',0,19,18,2);tx(a,'路线',0,48,15,1);tx(a,'日期与车型',0,74,13,0,G);num(a,'账单金额',353,18,21,D,'r');tx(a,'待收',353,48,13,1,A,'r');let b=box(a,'登记',272,71,81,32,S,9);tx(b,'记收款',40,6,14,2,B,'c');rect(a,0,121,353,1)}
+else throw Error(k);return a}
+function titleBand(){}
+function money(n){let m=Number(n).toFixed(2).split('.');return m[0].replace(/\B(?=(\d{3})+(?!\d))/g,',')+'.'+m[1]}
+function num(p,s,x,y,z=20,c=D,al='l',wt=5){return tx(p,s,x,y,z,wt,c,al,Math.ceil(z*1.27))}
+function tag(p,s,x,y,c=B,b=S,z=12,h=24){let a=flow(p,s,x,y,z*s.length+16,h,0,'HORIZONTAL',b,6,'CENTER');tx(a,s,0,0,z,1,c);return a}
+function nav(n,s='',dest='home',blue=false){let c=blue?W:D;inst(n,'sys'+Number(blue),0,0);if(dest){let a=go(box(n,'返回',8,42,44,44),dest,'back');ico(a,'back',7,8,28,c);tx(n,s,196.5,51,18,2,c,'c')}else{tx(n,s,20,46,23,2,c);let a=go(box(n,'我的昵称',241,42,44,44),'profile');ico(a,'person',10,10,24,c)}}
+function bottom(p,label,d,alt,da,mode='main'){let b=box(p,'底部操作',0,747,393,106,W);rect(b,0,0,393,1);if(alt)btn(b,alt,20,12,122,da,'ghost');btn(b,label,alt?152:20,12,alt?221:353,d,mode);inst(b,'bar',0,72);return b}
+function link(p,s,x,y,w,d,c=B){let a=go(flow(p,s,x,y,w,44,0,'HORIZONTAL',null,0,'CENTER'),d);tx(a,s,0,0,15,1,c);return a}
+function head(p,s,y,sub){tx(p,s,20,y,26,2);if(sub)tx(p,sub,20,y+44,14,0,G)}
+function roundTop(a,r=24){a.topLeftRadius=r;a.topRightRadius=r;return a}
+function card(p,s,y,h,c=W){return box(p,s,16,y,361,h,c,18)}
+function line(p,label,val,y,x=20,w=321,act=null,co=D){let a=go(flow(p,label,x,y,w,50,0,'HORIZONTAL',null,0,'SPACE_BETWEEN'),act);tx(a,label,0,0,15,0,G);let b=flow(a,'内容',0,0,w-90,48,4,'HORIZONTAL',null,0,'MAX');tx(b,val,0,0,16,1,co);if(act)ico(b,'back',0,0,18,G).rotation=180;return a}
+function notice(p,s,y,tone='blue',h=48){let [c,b]=tone==='blue'?[B,S]:tone==='err'?[R,Z]:tone==='ok'?[T,J]:[A,Y];let a=flow(p,'提示',20,y,353,h,6,'HORIZONTAL',b,12,'CENTER');tx(a,s,0,0,14,1,c,'l',22);return a}
+function check(p,x,y,on){let a=box(p,'勾选',x,y,22,22,on?B:W,7);if(on)ico(a,'check',3,3,16,W);else stroke(a,'A3B0C4',1.5);return a}
+function modal(p,s,y,d){let m=go(rect(p,0,0,393,853,D,0,'蒙层 · 取消'),d);m.opacity=.43;let a=roundTop(box(p,s,0,y,393,853-y,W));rect(a,176,9,41,4,L,3,'拖动条');tx(a,s,20,28,21,2);let q=go(box(a,'关闭',337,20,44,44),d);ico(q,'close',10,10,24,G);return a}
+function method(p,y,active=0){let list=['微信','银行转账','现金','支付宝','其他'];let a=flow(p,'收款方式',18,y,325,44,5);for(let [i,s] of list.entries()){let b=flow(a,s,0,0,[52,81,52,68,52][i],44,0,'HORIZONTAL',active===i?S:P,10,'CENTER');if(i===active)stroke(b,B,1.5);tx(b,s,0,0,14,1,active===i?B:G)}}
+const data=[['平安物流','杭州','宁波',3600,1200,'06.18','9.6 米厢车','083'],['兴达五金','义乌','合肥',1850,0,'06.18','6.8 米高栏','082'],['东海水产','宁波','上海',2680,2680,'06.17','冷藏车','081'],['平安物流','金华','苏州',4200,0,'06.16','13 米平板','080'],['安吉家居','湖州','成都',9650,4120,'06.15','17.5 米平板','079'],['嘉禾建材','绍兴','南昌',4480,0,'06.14','9.6 米厢车','078']]
+function cents(n){return '¥'+money(n)}
+function route(p,x,y,u,v,z=14,c=G){let a=flow(p,'运输路线',x,y,176,26,8);tx(a,u,0,0,z,1,c);tx(a,'→',0,0,z,1,G);tx(a,v,0,0,z,1,c);return a}
+function section(p,s,x,y){return tx(p,s,x,y,16,2)}
+function heroArt(p,x,y,w){let a=inst(p,'art',x,y);a.rescale(w/246);return a}
+function tab(p,sel,opts=['全部','未收款','部分收款','已结清'],dests=['home','unpaid','partial','settled'],y=68){let a=flow(p,'收款状态',16,y,361,48,0,'HORIZONTAL',null,0,'SPACE_BETWEEN');opts.forEach((s,i)=>{let b=go(box(a,s,0,0,22+s.length*16,48),sel===i?null:dests[i]);tx(b,s,b.width/2,10,16,i===sel?2:1,i===sel?B:G,'c');if(i===sel)rect(b,(b.width-24)/2,41,24,3,B,2,'当前')});return a}
+function field(p,s,v,y,d=null,co=D,x=20,w=353){let b=inst(p,'input',x,y,s);b.resize(w,54);subst(b,'字段名',s);subst(b,'值',v).fills=[paint(co)];return go(b,d)}
+function row(p,i,y,act=true){let [s,f,t,m,a,dt,car,id]=data[i];let b=inst(p,'row',0,y,'运单 · '+s+' #'+id);
+subst(b,'托运人',s);subst(b,'路线',f+'   →   '+t);subst(b,'日期与车型',dt+'  ·  '+car);subst(b,'账单金额',cents(m))
+let tag1=subst(b,'待收',a===m?'已结清':a?'部分收款  ·  待收 '+cents(m-a):'未收款');tag1.fills=[paint(a===m?T:a?A:G)]
+if(a===m){child(b,'登记').visible=false}
+if(act&&i===0){let d=box(p,'查看平安物流运单',0,y,353,122);go(d,'detail');let v=box(p,'记收款 · 平安物流',256,y+65,97,48);go(v,'pay','sheet')}
+return b}
+function list(p,arr,y,h,act=true){let a=box(p,'账单列表 · 上下滑动',20,y,353,h);a.clipsContent=true;arr.forEach((i,j)=>row(a,i,122*j,act));if(arr.length*122>h)a.overflowDirection='VERTICAL';return a}
+function dock(n,act=true){inst(n,'dock',0,747);if(act){go(box(n,'识别任务',11,754,77,65),'tasks');go(box(n,'手动记账',94,755,122,60),'manual');go(box(n,'拍照记账',223,755,152,60),'camera')}}
+function toolbar(a,q=''){let z=go(inst(a,'search',20,16),'search');z.resize(207,44);if(q)subst(z,'搜索词',q).fills=[paint(D)]
+for(let [s,x,w,k,d] of [['筛选',234,70,'filter','filter'],['管理',305,73,'sliders','batch']]){let b=go(flow(a,s,x,16,w,44,4,'HORIZONTAL',null,0,'CENTER'),d,'sheet');ico(b,k,0,0,17,q&&k==='filter'?B:D);tx(b,s,0,0,15,1,q&&k==='filter'?B:D)}}
+function home(n,arr=[0,1,2,3,4,5],sel=0,q='',act=true){let m=arr.reduce((r,i)=>r+data[i][3],0),a=arr.reduce((r,i)=>r+data[i][4],0);rect(n,0,0,393,292,B,0,'账头背景');nav(n,'货运账本',null,true);
+// One native scroll surface. The first 172 px move the summary offscreen.
+let viewport=box(n,'账本滚动区',0,88,393,659,B)
+viewport.className='ledger'
+Object.assign(viewport.style,{overflowY:'auto',overflowX:'hidden',overscrollBehavior:'contain',touchAction:'pan-y',cursor:'auto'})
+let cover=box(viewport,'金额统计',0,0,393,172,B)
+cover.style.position='relative';cover.clipsContent=true
+let summary=box(cover,'账头内容',0,-88,393,260)
+heroArt(summary,167,116,226)
+tx(summary,(q||sel?'当前筛选待收':'全部待收')+'   ·   '+arr.length+' 笔账单',20,102,14,1,U)
+let sum=flow(summary,'应收余额',19,124,252,59,5);num(sum,'¥',0,0,26,W);let big=num(sum,money(m-a),0,0,42,W);big.letterSpacing={value:-1,unit:'PIXELS'}
+for(let [s,v,x] of [['总运费',m,20],['已收',a,136]]){tx(summary,s,x,192,13,1,U);num(summary,money(v),x,213,17,W,'l',4)}
+
+let p=roundTop(box(viewport,'账页',0,0,393,119,W),24)
+Object.assign(p.style,{position:'sticky',zIndex:2})
+toolbar(p,q);tab(p,sel);rect(p,20,118,353,1)
+let paper=box(viewport,'账单明细',0,0,393,Math.max(368,arr.length*122),W)
+paper.style.position='relative'
+list(paper,arr,0,paper.height,act)
+viewport.addEventListener('scroll',()=>{
+ const amount=Math.max(0,Math.min(1,viewport.scrollTop/172))
+ p.style.borderRadius=24*(1-amount)+'px '+24*(1-amount)+'px 0 0'
+ summary.style.opacity=1-amount*amount
+ p.style.boxShadow=viewport.scrollTop>172?'0 4px 8px #121D3609':'none'
+},{passive:true})
+// Drag with a mouse in the desktop mockup, retaining normal taps.
+let drag=null, moved=false
+viewport.addEventListener('pointerdown',e=>{
+ if(e.pointerType!=='mouse'||e.button!==0)return
+ moved=false;drag={y:e.clientY,top:viewport.scrollTop}
+})
+viewport.addEventListener('pointermove',e=>{
+ if(!drag||!(e.buttons&1))return
+ let dy=drag.y-e.clientY
+ if(!moved&&Math.abs(dy)<5)return
+ if(!moved)viewport.setPointerCapture(e.pointerId)
+ moved=true;viewport.scrollTop=drag.top+dy*393/viewport.getBoundingClientRect().width
+})
+viewport.addEventListener('pointerup',()=>{drag=null})
+viewport.addEventListener('pointercancel',()=>{drag=null;moved=false})
+viewport.addEventListener('click',e=>{if(moved&&e.detail){e.stopPropagation();moved=false}},true)
+dock(n,act);return n}
+
+function detail(n,fresh=false){
+rect(n,0,0,393,283,B);nav(n,'账单详情',fresh?'updated':'home',true)
+tx(n,'平安物流',21,109,26,2,W);tx(n,'TR-20260618-083',21,153,14,6,U);tag(n,'部分收款',300,120,D,'FFE0BA',13,27)
+let b=shadow(card(n,'电子运单',200,477))
+let a=flow(b,'站点',23,24,315,68,0,'HORIZONTAL',null,0,'SPACE_BETWEEN')
+for(let s of ['杭州','→','宁波']){if(s==='→'){let r=flow(a,'干线',0,0,123,50,9,'HORIZONTAL',null,0,'CENTER');rect(r,0,0,34,1.5,'BCCBF9');ico(r,'truck',0,0,28,B);rect(r,0,0,34,1.5,'BCCBF9')}else{let r=flow(a,s,0,0,81,68,4,'VERTICAL',null,0,'CENTER');r.counterAxisAlignItems=s==='杭州'?'MIN':'MAX';tx(r,s==='杭州'?'始发地':'目的地',0,0,13,0,G);tx(r,s,0,0,25,2)}}
+line(b,'运输日期','2026 年 6 月 18 日',106);line(b,'车型','9.6 米厢车',153)
+let cut=rect(b,11,219,339,1,'C5CFDF');cut.dashPattern=[6,5];cut.fills=[];cut.strokes=[paint('C5CFDF')];cut.strokeWeight=.6;for(let x of [-9,352])rect(b,x,210,18,18,P,10,'票根缺口')
+tx(b,'剩余待收（元）',21,244,14,1,G);num(b,fresh?'1,400.00':'2,400.00',20,268,40,B)
+let track=rect(b,20,342,321,7,S,4,'总运费');rect(b,20,342,fresh?196:107,7,B,4,'已收占比')
+line(b,'总运费','¥3,600.00',361);line(b,'已收款',fresh?'¥2,200.00':'¥1,200.00',406)
+if(!fresh)link(n,'删除这笔账单',121,690,151,'singleDelete',G);bottom(n,'记收款',fresh?'leftPay':'pay','编辑账单','edit');return n}
+function pay(n,all=false,unknown=false,left=false){
+let m=left?1400:all?2400:1000,remain=left?1400:2400;
+nav(n,'登记收款',left?'updated':'detail')
+let card1=card(n,'核对运单',103,131,B);tx(card1,'平安物流',18,17,18,2,W);tx(card1,'杭州  →  宁波',343,19,14,1,W,'r')
+tx(card1,'运费 ¥3,600.00    /    已收 '+(left?'¥2,200.00':'¥1,200.00'),18,54,14,0,U)
+tx(card1,'剩余待收',18,90,15,1,W);num(card1,cents(remain),343,84,23,W,'r')
+let b=card(n,'本次登记',250,423)
+tx(b,'本次收到（元）',18,22,16,2);if(!unknown&&!left)link(b,all?'部分收款':'全部收齐',252,12,106,all?'pay':'full')
+num(b,money(m),18,62,44);rect(b,18,132,325,1.5,unknown?L:B)
+tx(b,m===remain?'登记后，这笔账将结清':'登记后，还差 ¥1,400.00',18,148,15,1,m===remain?T:B)
+tx(b,'收款方式',18,205,16,2);method(b,244)
+tx(b,'备注',18,318,16,2);tx(b,unknown?'卸货后收款':'选填',341,317,15,0,G,'r')
+tx(b,unknown?'已锁定原记录，核对前请勿重复登记。':'填写本次收款说明',18,365,15,0,unknown?A:G)
+if(!unknown){tx(n,'仅记录已收到的运费，不会向对方扣款。',196.5,697,14,0,G,'c');bottom(n,'确认登记  '+cents(m),left?'zero':all?'paid':'receipt')}
+else{notice(n,'网络中断，暂时无法确认是否已登记。',684,'warn');bottom(n,'核对上次收款','receipt')}
+}
+function receipt(n,full=false,left=false){
+nav(n,'收款记录',full?'home':'updated')
+let b=shadow(card(n,'收款回执',155,499))
+let tick=box(b,'已完成',147,-32,68,68,T,34);ico(tick,'check',15,15,38,W)
+tx(b,full?'这笔运费已结清':'已登记收款',180.5,55,22,2,D,'c')
+num(b,left?'¥1,400.00':full?'¥2,400.00':'¥1,000.00',180.5,98,40,D,'c')
+tx(b,'微信   ·   2026.06.18   09:41',180.5,163,14,0,G,'c')
+for(let k=0;k<32;k++)rect(b,20+k*10,214,6,1.5,L)
+for(let x of [-10,351])rect(b,x,205,20,20,P,10,'票根缺口')
+line(b,'托运人','平安物流',231);line(b,'路线','杭州  →  宁波',280);line(b,'已收合计',full?'¥3,600.00':'¥2,200.00',329)
+let bar=box(b,'剩余',17,400,327,74,full?J:S,14);tx(bar,'剩余待收',15,25,15,1,full?T:B);num(bar,full?'¥0.00':'¥1,400.00',312,21,23,full?T:B,'r')
+tx(n,'TR-20260618-083',196.5,680,15,6,G,'c');bottom(n,full?'完成，回到账本':'查看更新后的账本',full?'paidHome':'updated')
+}
+
+function capture(n){
+nav(n,'拍照记账','home')
+head(n,'一张照片，记多笔账',109,'一次拍一页，尽量拍全日期、路线和金额。')
+let a=box(n,'照片预览',20,206,353,284,D,18);a.clipsContent=true;let im=inst(a,'paper',-2,0);im.rescale(356/485)
+let row=flow(n,'图片操作',20,505,353,46,8)
+for(let [s,k] of [['重新拍照','camera'],['从相册选','image']]){let a=flow(row,s,0,0,172.5,46,8,'HORIZONTAL',P,12,'CENTER');ico(a,k,0,0,19,D);tx(a,s,0,0,15,1)}
+tx(n,'识别说明',20,584,16,2);tx(n,'选填  ·  本机记住',372,586,13,0,G,'r')
+let c=box(n,'给识别的备注',20,621,353,95,P,12);tx(c,'例如，最后一列是运费，单位为元。',14,14,15,0,G);num(c,'0 / 500',339,64,12,G,'r',3)
+bottom(n,'开始识别','processing')
+}
+function tasks(n,state=0){
+nav(n,'识别任务','home')
+let y=109;let hero=card(n,'任务摘要',y,155,B);hero.clipsContent=true;heroArt(hero,157,28,204)
+tx(hero,['正在识别','1 个任务待核对','还剩 1 笔待核对','识别中断'][state],16,22,20,2,W);tx(hero,['可先离开，稍后回来查看。','请核对后再入账。','已入账 3 笔。','账本没有新增记录。'][state],16,61,14,0,W)
+tx(hero,'06.18     /     09:41',16,111,13,6,U)
+tx(n,'最近任务',20,299,19,2);tx(n,'按提交时间排序',373,304,13,0,G,'r')
+let a=card(n,'任务 / 本次拍照',343,179);ico(a,'image',17,20,24,B)
+tx(a,'6 月 18 日   09:41',53,20,16,2);tag(a,['识别中','待核对','待核对','未完成'][state],278,20,state===3?R:B,state===3?Z:S)
+tx(a,['正在读取手写内容…','识别到 4 笔，其中 2 笔需要留意','已入账 3 笔，1 笔疑似重复','未能读取照片，请重试或重新拍摄'][state],18,64,15,0,G)
+if(state===0){rect(a,18,128,325,6,S,4);rect(a,18,128,109,6,B,4);go(a,'review','timer')}
+else btn(a,['','核对 4 笔','核对剩余 1 笔','重新识别'][state],18,109,325,state===3?'processing':state===2?'remaining':'review','soft','',48)
+let b=card(n,'历史任务',539,92)
+ico(b,'check',18,19,22,T);tx(b,'6 月 16 日   18:28',53,18,16,2);tx(b,'2 笔已全部入账',53,49,14,0,G);tag(b,'已完成',278,21,T,J)
+bottom(n,'再拍一页','camera','回到账本',state===2?'mergedHome':'home')
+}
+const records=[['和丰粮油','嘉兴  →  南京',860,'待补金额',68],['平安物流','杭州  →  宁波',3600,'疑似重复',96],['东海水产','宁波  →  上海',1420,'未收款',98],['兴达五金','义乌  →  杭州',980,'未收款',95]]
+function review(n,state=0){
+let fixed=state===1,remain=state===2
+nav(n,'核对账单',remain?'merged':'tasks')
+tx(n,remain?'还有 1 笔待核对':'识别到 4 笔',20,107,25,2);if(!remain)tx(n,fixed?'已选 3 笔':'已选 2 笔',373,116,15,1,B,'r')
+tx(n,remain?'其余 3 笔已入账，无需重复提交。':fixed?'已补全金额。未选中的账单会保留。':'请先检查金额和重复项，再确认入账。',20,154,14,0,G)
+let arr=remain?[1]:[0,1,2,3]
+for(let [j,i] of arr.entries()){let [s,r,m,t,v]=records[i],sel=i>1||(i===0&&fixed)
+let a=card(n,s,200+130*j,120,W);if(!sel)stroke(a,'F2CC96');check(a,15,21,sel);tx(a,s,50,18,17,2)
+if(i||fixed)num(a,cents(m),343,16,19,D,'r');else tx(a,'补金额  ›',343,19,16,2,B,'r')
+tx(a,r,50,50,14,1,D);tx(a,i>1?'06.17':'06.18',343,50,13,3,G,'r')
+tag(a,!i&&fixed?'已补全':t,50,81,sel?G:A,sel?P:Y,12)
+tx(a,'可信度 '+v+'%',343,84,13,0,G,'r')
+if(i===0)go(a,'correct','sheet');if(i===1)go(a,fixed?'dupChecked':remain?'duplicateLast':'duplicate','sheet')}
+if(remain){notice(n,'如果是同一笔，保留未选即可。',350);bottom(n,'回到账本','mergedHome')}else{let f=box(n,'入账操作',0,738,393,115,W);inst(f,'bar',0,81);tx(f,fixed?'已选 3 笔':'已选 2 笔',20,14,14,1,G);num(f,fixed?'¥3,260.00':'¥2,400.00',20,38,22)
+btn(f,fixed?'确认入账 3 笔':'入账 2 笔',184,14,189,fixed?'merged':'two')}
+}
+function correct(n,dup=false,late=false){
+let from=taps.length;review(n,late?2:0);taps.length=from
+let q=modal(n,dup?'核对疑似重复':'补全这笔账单',174,late?'remaining':'review')
+tx(q,dup?'平安物流':'和丰粮油',20,82,23,2);tx(q,'可信度 '+(dup?'96%':'68%'),372,90,14,0,G,'r')
+tx(q,dup?'账本中有相同托运人、路线和金额的记录。':'未读出金额，请对照原单填写。',20,126,14,1,A)
+field(q,'运费（元）',dup?'3,600.00':'860.00',168,null,B);field(q,'运输路线',dup?'杭州    →    宁波':'嘉兴    →    南京',232);field(q,'运输日期','2026 年 6 月 18 日',296);field(q,'车型',dup?'9.6 米厢车':'选填',360,null,dup?D:G)
+tx(q,'收款状态',20,445,15,1);btn(q,'未收款',119,432,121,null,'soft','',45);btn(q,'已收款',249,432,124,null,'ghost','',45)
+tx(q,'选「已收款」会按「其他」登记全额收款。',20,503,14,0,G)
+bottom(n,dup?'保留未选，返回':'确认并选中',dup?late?'remaining':'review':'checked',dup?null:'取消','review')
+}
+function merged(n,count=3){
+let two=count===2;nav(n,'入账结果',two?'home':'mergedHome')
+let a=card(n,'提交回执',133,453);let icon=box(a,'成功',146,35,69,69,J,36);ico(icon,'check',16,16,37,T)
+tx(a,'已入账 '+count+' 笔',180.5,121,24,2,D,'c');num(a,two?'¥2,400.00':'¥3,260.00',180.5,172,37,D,'c')
+rect(a,19,251,323,1);let arr=two?records.slice(2):[records[0],...records.slice(2)];arr.forEach(([s,r,m],i)=>line(a,s,cents(m),269+55*i))
+notice(n,two?'另有 2 笔未入账，已保留在识别任务中。':'另有 1 笔疑似重复，已保留在识别任务中。',612,'warn',59)
+bottom(n,'回到账本',two?'twoHome':'mergedHome','查看剩余',two?'twoRemain':'remaining')
+}
+function form(n,i=0){
+let edit=i===2,empty=i===0,err=i===3
+nav(n,edit?'编辑账单':'手动记账',edit?'detail':'home')
+let b=card(n,'运费金额',103,145,B);tx(b,'运费金额（元）',19,16,15,1,U)
+num(b,edit?'3,600.00':'2,860.00',17,40,41,W)
+tx(b,edit?'已收 ¥1,200.00，运费不能低于已收金额。':'保存为未收款，收到运费后再登记。',19,107,14,0,W)
+let c=card(n,'托运信息',265,201)
+line(c,'托运人',empty?'选择或输入':edit?'平安物流':'嘉禾建材',10,18,325,empty?'shipper':null,empty?B:D)
+rect(c,18,69,325,1);line(c,'运输日期','2026 年 6 月 18 日',75,18,325)
+rect(c,18,135,325,1);line(c,'车型',empty?'选填':edit?'9.6 米厢车':'6.8 米高栏',141,18,325,null,empty?G:D)
+let d=card(n,'运输路线',481,164)
+for(let [j,l] of ['始发地','目的地'].entries()){
+let y=17+j*72;let a=box(d,l+'标记',20,y+18,13,13,W,7);stroke(a,j?'EF8240':B,3.5);line(d,l,empty?'选择或输入':j?(edit?'宁波':err?'杭州':'南京'):'杭州',y,49,293,empty?'city':null,err&&j?R:empty?B:D)}
+rect(d,26,53,1,48,'BCC9DB');rect(d,49,80,294,1)
+if(err)notice(n,'目的地不能和始发地相同，请重新选择。',663,'err')
+else if(edit)tx(n,'TR-20260618-083',196,682,14,6,G,'c')
+else tx(n,'保存后自动生成订单号',196,676,14,0,G,'c')
+bottom(n,edit?'保存修改':empty?'填写托运人':err?'重新选择目的地':'保存账单',edit?'conflict':empty?'shipper':err?'city':'saving')
+}
+function suggest(n,city=false){
+let len=taps.length;form(n);taps.length=len
+let b=modal(n,city?'选择目的地':'选择托运人',284,'manual')
+let s=inst(b,'search',20,87);s.resize(353,50);subst(s,'搜索词',city?'搜索城市或区县':'搜索姓名或单位，也可以直接输入')
+tx(b,city?'常用城市':'最近使用',20,172,15,1,G)
+let arr=city?['南京','宁波','苏州','上海']:['嘉禾建材','平安物流','兴达五金','东海水产']
+for(let [j,s] of arr.entries()){let a=go(box(b,s,20,214+62*j,353,61),j===0?'ready':null)
+ico(a,city?'pin':'person',3,19,21,j?G:B);tx(a,s,38,17,17,1,j?D:B);if(!j)arrow(a,330,20,B);rect(a,0,60,353,1)}
+inst(n,'bar',0,819)}
+function conflict(n){nav(n,'核对改动','detail')
+head(n,'其他设备更新了这笔账',111,'本机修改还没保存。请核对差异，再决定保留哪份。')
+let a=card(n,'差异对照',222,342);tx(a,'平安物流',18,19,18,2);tx(a,'TR-20260618-083',18,55,13,6,G)
+rect(a,18,91,325,1);for(let [i,vals] of [['字段','本机草稿','最新账单'],['车型','9.6 米厢车','13 米平板'],['运费','¥3,600.00','¥3,800.00'],['目的地','宁波','宁波']].entries()){
+if(i===1||i===2)rect(a,12,105+i*53,337,51,Y,8,'有变动')
+vals.forEach((v,j)=>tx(a,v,[21,154,282][j],121+i*53,i===0?13:15,i===0?0:1,!i||!j?G:D,j?'c':'l'))}
+tx(n,'载入最新账单会放弃本机草稿。',20,602,14,0,G);btn(n,'保留草稿，返回核对',20,682,353,'detail');btn(n,'放弃草稿，载入最新',20,750,353,'latest','ghost');inst(n,'bar',0,819)}
+function profile(n,ok=false){
+nav(n,'我的昵称','home');let a=box(n,'个人标识',158,130,77,77,S,39);ico(a,'person',16,16,45,B)
+tx(n,ok?'陈师傅':'微信用户',196,228,23,2,D,'c');tx(n,'昵称',20,319,15,1,G)
+field(n,'微信昵称','陈师傅',354,'nick');tx(n,'可选择微信昵称，也可以自己填写。\n昵称会显示在管理端用户列表中。',20,427,14,0,G,'l',24)
+if(ok)notice(n,'昵称已保存',522,'ok');bottom(n,ok?'完成':'保存昵称',ok?'home':'nick')}
+function status(n,kind){
+nav(n,'货运账本',null,true);let a=box(n,'品牌',0,88,393,192,B);heroArt(a,86,0,307)
+let e=kind==='empty',l=kind==='load';if(l){for(let j=0;j<3;j++){let r=card(n,'加载占位',347+j*111,100);rect(r,18,16,119,17,P,6);rect(r,18,50,179,13,P,6);rect(r,235,16,106,22,P,6)}
+tx(n,'正在同步账单…',20,298,16,1,G);go(n,'home','timer')}else{tx(n,e?'记下第一趟运费':'暂时没能加载账本',196.5,364,26,2,D,'c')
+tx(n,e?'拍下手写运单，或手动记一笔。':'请检查网络连接，账单同步后会显示金额。',196.5,423,15,0,G,'c')
+if(e){btn(n,'拍照记账',60,516,273,'camera','main','camera');btn(n,'手动记账',60,582,273,'manual','soft')}else btn(n,'重新加载',81,520,231,'load')}
+inst(n,'bar',0,819)}
+
+function search(n){
+nav(n,'查找账单','home')
+let a=inst(n,'search',20,110);a.resize(353,50);subst(a,'搜索词','平安').fills=[paint(D)];ico(n,'close',336,125,20,G)
+tx(n,'匹配托运人',20,201,16,2);let b=go(box(n,'平安物流',20,245,353,76,S,14),'results')
+ico(b,'person',14,24,24,B);tx(b,'平安物流',50,13,16,2,B);tx(b,'2 笔账单',50,40,13,1,G);arrow(b,320,29,B)
+tx(n,'搜索记录',20,365,16,2);let g=flow(n,'最近搜索',20,408,353,42,12)
+for(let s of ['平安物流','杭州','TR-20260618-083']){let a=flow(g,s,0,0,s.length>6?152:s.length*15+28,40,0,'HORIZONTAL',P,10,'CENTER');tx(a,s,0,0,14,s.length>6?4:1,G);if(s==='平安物流')go(a,'results')}
+link(n,'使用高级筛选',108,661,177,'filter');bottom(n,'查看 2 笔匹配账单','results')
+}
+function filter(n){let len=taps.length;home(n);taps.length=len
+let b=modal(n,'筛选账单',160,'home')
+field(b,'订单号','全部',82,null,G);field(b,'托运人','平安物流',150,'search',B)
+tx(b,'收款状态',20,235,16,2);let o=flow(b,'状态',20,276,353,45,7)
+for(let [i,l] of ['全部','未收款','部分收款','已结清'].entries()){let a=flow(o,l,0,0,[63,83,103,83][i],44,0,'HORIZONTAL',i?P:S,10,'CENTER');tx(a,l,0,0,15,1,i?G:B);if(i===0)stroke(a,B)}
+tx(b,'运输日期',20,362,16,2);for(let i=0;i<2;i++){let a=flow(b,'日期',20+188*i,404,165,52,10,'HORIZONTAL',P,12,'CENTER');ico(a,'calendar',0,0,19,G);num(a,i?'2026.06.18':'2026.06.01',0,0,16,D,'l',4)}
+tx(b,'—',196,417,16,1,G,'c')
+bottom(n,'查看筛选结果','results','重置','home')
+}
+function results(n){
+nav(n,'筛选结果','home')
+let a=card(n,'当前范围',104,156,B);tx(a,'平安物流    /    2 笔',18,18,16,2,W);go(tx(a,'调整筛选',341,19,14,1,W,'r'),'filter');tx(a,'待收（元）',18,55,14,0,U);num(a,'6,600.00',17,78,37,W);tx(a,'总运费   ¥7,800.00\n已收款   ¥1,200.00',341,74,14,1,W,'r',25)
+let b=box(n,'账单明细',0,279,393,363,W);section(b,'账单明细',20,18);link(b,'清除筛选',276,8,104,'home',G)
+list(b,[0,3],60,253,true)
+bottom(n,'导出对账单','preview','批量管理','selected')
+}
+function batch(n,limit=false,all=false,one=false){
+nav(n,'批量管理',limit?'results':'home')
+let arr=limit?[0,3]:[0,1,2,3,4,5];let sel=all?arr:one?[0]:[0,3]
+tx(n,'已选 '+sel.length+' / '+arr.length+' 笔',20,108,20,2);link(n,all||limit?'取消全选':'全选',288,100,92,all||limit?'none':'all')
+tx(n,limit?'平安物流   ·   当前筛选结果':'全部账单   ·   按运输日期排序',20,149,14,0,G)
+let g=box(n,'可选列表',0,187,393,462);g.clipsContent=true
+for(let [j,i] of arr.entries()){let [s,f,t,m,a,dt]=data[i],on=sel.includes(i)
+let r=box(g,s,16,j*92,361,85,on?S:W,14);check(r,13,31,on);tx(r,s,49,13,16,2);tx(r,dt+'  ·  '+f+' → '+t,49,45,13,0,G);num(r,cents(m),346,12,17,D,'r')
+tx(r,m===a?'已结清':a?'部分收款':'未收款',345,45,13,1,a===m?T:G,'r')
+if(i===3&&!all)go(r,one?'batch':'one');else if(!on&&!one)go(r,'all')}
+if(arr.length>5)g.overflowDirection='VERTICAL'
+let m=sel.reduce((s,i)=>s+data[i][3],0)
+let bar=box(n,'选择范围',0,657,393,196,W);rect(bar,0,0,393,1);tx(bar,'已选运费',20,20,15,1,G);num(bar,cents(m),373,15,22,D,'r');tx(bar,'一次最多导出 120 笔、删除 100 笔',20,58,13,0,G)
+bottom(n,'导出对账单',all?'multi':one?'onePreview':'preview','删除 '+sel.length+' 笔',all?'delAll':one?'singleDelete':'delete')
+let t=child(n,'删除 '+sel.length+' 笔');t.fills=[paint(Z)];child(t,'文案').fills=[paint(R)]
+}
+function pdf(p,arr,w=353,x=0,y=0){
+let b=box(p,'横向 A4 · 可编辑对账单',x,y,1000,707,W)
+let total=arr.reduce((r,i)=>r+data[i][3],0),paid=arr.reduce((r,i)=>r+data[i][4],0)
+rect(b,0,0,1000,9,B);tx(b,'运输对账单',44,38,36,2);tx(b,'对账日期    2026.06.18',955,53,18,1,G,'r')
+rect(b,45,116,910,98,P,7)
+for(let [i,t]of ['应付合计','已支付','待支付'].entries()){tx(b,t,65+i*303,130,17,1,G);num(b,cents([total,paid,total-paid][i]),65+i*303,157,29,i===2?B:D)}
+tx(b,'账单明细     /     '+arr.length+' 笔',45,239,19,2);rect(b,45,287,910,43,D,3)
+let xs=[57,236,351,459,581,767,853,945]
+function cells(v,y,c){v.forEach((s,i)=>tx(b,s,xs[i],y,i===0?15:16,i>4&&c!==W?4:1,c,i>4?'r':'l'))}
+cells(['账单号','托运人','车型','运输日期','运输路线','应付金额','已支付','待支付'],297,W)
+for(let [j,i] of arr.entries()){let [s,f,t,m,a,dt,car,id]=data[i];cells(['TR-2026'+dt.replace('.','')+'-'+id,s,car,'2026.'+dt,f+' → '+t,money(m),money(a),money(m-a)],343+43*j,D);rect(b,45,371+43*j,910,1)}
+rect(b,45,632,910,1);tx(b,'本对账单由 Demeter 生成',45,650,16,1,G);tx(b,'1   /   1',954,650,16,4,G,'r');b.rescale(w/1000);return b}
+function preview(n,type='preview'){
+let multi=type==='multi',only=type==='onePreview',arr=multi?[0,1,2,3,4,5]:only?[0]:[0,3],amt=multi?18460:only?2400:6600
+nav(n,'对账单预览',multi?'all':only?'one':'results')
+let a=card(n,'范围与余额',105,147)
+tx(a,multi?'5 位托运人':'平安物流',17,15,19,2);tag(a,arr.length+' 笔',288,17)
+tx(a,'待支付',17,58,14,0,G);num(a,cents(amt),16,80,31,B)
+tx(a,'PDF    /    横向 A4',341,96,13,1,G,'r')
+tx(n,'第 1 / 1 页',20,283,14,1,G);link(n,'放大查看',278,269,107,multi?'zoomM':only?'zoomO':'zoom')
+go(shadow(pdf(n,arr,353,20,326)),multi?'zoomM':only?'zoomO':'zoom')
+if(multi)notice(n,'含多位托运人的账单，请核对接收人。',609,'warn')
+else tx(n,'请核对账单明细，再到微信选择接收人。',196,614,14,0,G,'c')
+bottom(n,'确认并分享',multi?'shareM':only?'shareO':'share')
+}
+function zoom(n,type='preview'){nav(n,'查看明细',type);tx(n,'左右滑动查看完整对账单',20,125,15,1,G);let a=box(n,'横向查看',0,195,393,524);a.clipsContent=true;pdf(a,type==='preview'?[0,3]:type==='multi'?[0,1,2,3,4,5]:[0],734);a.overflowDirection='HORIZONTAL';bottom(n,'适合屏幕',type)}
+function share(n,type='preview'){let q=taps.length;preview(n,type);taps.length=q;let a=modal(n,'分享到微信',477,type);ico(a,'download',20,98,30,B);tx(a,'运输对账单.pdf',66,85,18,2);tx(a,'PDF 文件    ·    1 页',66,118,14,0,G)
+tx(a,'下一步将在微信选择联系人。\n请再次确认接收人和账单范围。',20,177,15,0,G,'l',25);bottom(n,'返回预览',type,'回到账本','home')}
+
+home(screen("home","货运账本",0,0));
+{detail(screen('detail','查看运单',0,1,P));pay(screen('pay','登记部分收款',0,2,P))
+receipt(screen('receipt','收款回执',0,3,P))
+data[0][4]=2200;
+let up=home(screen('updated','更新后 · 还差 1,400',0,4),[0,1,2,3,4,5],0,'',false)
+let area=child(up,'账单列表 · 上下滑动');go(box(area,'查看新余额',0,0,353,121),'updatedDetail');go(box(area,'收余款',252,63,101,50),'leftPay');go(box(up,'回到起点',8,40,168,48),'home')
+data[0][4]=1200
+pay(screen('full','全额收齐',0,5,P),true)
+receipt(screen('paid','结清回执',0,6,P),true)
+titleBand(4,'05','状态与保护','加载失败不显示虚假的 0 元。提交结果未知时锁住原记录，先核对，再继续。')
+pay(screen('pending','提交结果待确认',4,4,P),false,true)
+}
+
+
+{titleBand(1,'02','拍单与核对','拍一页手写运单。补上和丰粮油的 860 元，留下疑似重复的 1 笔，先把 3 笔记到账本。')
+capture(screen('camera','拍摄预览与识别说明',1,0))
+tasks(screen('processing','正在识别 · 可离开',1,1,P))
+tasks(screen('tasks','识别任务',1,2,P),1)
+review(screen('review','识别结果 · 先看疑点',1,3,P))
+correct(screen('correct','补全缺失金额',1,4,P))
+review(screen('checked','已补全 · 等待入账',1,5,P),1)
+merged(screen('merged','已入账 · 保留未选',1,6,P))
+tasks(screen('retry','识别失败 · 可重试',4,3,P),3)
+}
+
+
+{titleBand(2,'03','手动录入与编辑','常用托运人和城市优先。新账先记为未收款，编辑冲突时可以保留草稿。')
+form(screen('manual','手动记账 · 输入运费',2,0,P))
+suggest(screen('shipper','最近托运人',2,1,P))
+suggest(screen('city','常用城市',2,2,P),true)
+form(screen('ready','核对运输信息',2,3,P),1)
+let s=screen('saving','正在保存',2,4,P);let q=taps.length;form(s,1);taps.length=q;let v=child(s,'保存账单');subst(v,'文案','正在保存…');v.fills=[paint(H)];go(s,'saved','timer')
+form(screen('edit','编辑已有账单',2,5,P),2)
+conflict(screen('conflict','冲突保护',2,6,P))
+status(screen('empty','首次使用',4,0),'empty');status(screen('load','加载中',4,1,P),'load');status(screen('failed','同步失败',4,2),'failed')
+form(screen('invalid','路线校验',4,5,P),3);profile(screen('profile','我的昵称',4,6))
+}
+
+
+{titleBand(3,'04','筛选与对账','按平安物流筛出 2 笔，导出横向 A4。发送前用托运人的视角核对应付、已付和待付金额。')
+search(screen('search','搜索与匹配',3,0))
+filter(screen('filter','高级筛选',3,1))
+results(screen('results','平安物流 · 2 笔',3,2,P))
+batch(screen('batch','批量管理 · 勾选 2 笔',3,3,P))
+preview(screen('preview','对账单预览',3,4,P));zoom(screen('zoom','横向放大明细',3,5,P))
+share(screen('share','微信分享前核对',3,6,P))
+}
+
+
+{titleBand(5,'06','按状态查账','三个状态互斥。继续收款时，只允许登记未结清的余额。')
+home(screen('unpaid','未收款 · 3 笔',5,0),[1,3,5],1)
+home(screen('partial','部分收款 · 2 笔',5,1),[0,4],2)
+home(screen('settled','已结清 · 1 笔',5,2),[2],3)
+detail(screen('updatedDetail','收款后 · 详情',5,3,P),true)
+pay(screen('leftPay','收齐余款',5,4,P),true,false,true)
+receipt(screen('zero','余款登记完成',5,5,P),true,true)
+data[0][4]=3600
+let a=home(screen('paidHome','已结清 · 更新账本',5,6),[0,1,2,3,4,5],0,'',false)
+go(box(a,'回到原型起点',0,42,205,44),'home');data[0][4]=1200
+titleBand(6,'07','逐笔入账','未选中的记录仍能找回。确认重复时保留未选，避免对同一笔运费重复记账。')
+correct(screen('duplicate','复核疑似重复',6,0,P),true)
+review(screen('remaining','仅余 1 笔',6,1,P),2)
+correct(screen('duplicateLast','核对剩余记录',6,2,P),true,true)
+merged(screen('two','只入账 2 笔',6,3,P),2)
+let a1=screen('twoRemain','另两笔仍待核对',6,4,P);nav(a1,'剩余账单','two');head(a1,'还有 2 笔待核对',117,'已入账的 2 笔不会再次提交。')
+for(let j=0;j<2;j++){let b=card(a1,'保留记录',211+124*j,107);tx(b,j?'平安物流':'和丰粮油',20,19,18,2);tx(b,records[j][1],20,57,15,1,G);tag(b,j?'疑似重复':'待补金额',270,24,A,Y)}
+bottom(a1,'回到账本','twoHome')
+data.push(['和丰粮油','嘉兴','南京',860,0,'06.18','车型未填','086'],['东海水产','宁波','上海',1420,0,'06.17','车型未填','085'],['兴达五金','义乌','杭州',980,0,'06.17','车型未填','084'])
+for(let j=0;j<2;j++){let b=home(screen(j?'mergedHome':'twoHome',j?'新增 3 笔':'新增 2 笔',6,5+j),j?[6,0,1,7,8,2,3,4,5]:[0,1,7,8,2,3,4,5],0,'',false);go(box(b,'回到起点',0,41,177,46),'home');go(box(b,'未完成的识别任务',8,751,86,62),j?'remaining':'twoRemain')}
+}
+
+function extra(k,s,c=P){return screen(k,s,8,0,c)}
+profile(extra('nick','昵称已保存',W),true)
+data.push(['嘉禾建材','杭州','南京',2860,0,'06.18','6.8 米高栏','084'])
+let news=home(extra('saved','手动新增成功',W),[9,0,1,2,3,4,5]);let nt=go(notice(news,'已保存   ·   TR-20260618-084',673,'ok'),'home')
+let latest=extra('latest','载入最新账单');form(latest,2);child(latest,'3,600.00').textContent='3,800.00';child(latest,'9.6 米厢车').textContent='13 米平板'
+batch(extra('selected','管理筛选结果'),true);batch(extra('all','已全选'),false,true);batch(extra('one','仅选一笔'),false,false,true)
+let none=extra('none','取消全选');batch(none);none.querySelectorAll('[data-name="勾选"]').forEach(n=>{n.replaceChildren();n.fills=[W];stroke(n,H);n.parentElement.fills=[W]})
+child(none,'已选 2 / 6 笔').textContent='已选 0 / 6 笔';child(none,'¥7,800.00').textContent='¥0.00'
+for(let k of ['删除 2 笔','导出对账单']){let el=child(none,k);el.style.opacity='.35';el.style.pointerEvents='none';if(k.includes('删除'))child(el,'文案').textContent='删除'}
+for(let [k,num,d]of [['singleDelete',1,'detail'],['delete',2,'batch'],['delAll',6,'all']]){
+let n=extra(k,'确认删除 '+num+' 笔'),len=taps.length;if(num===1)detail(n);else batch(n,false,num===6);taps.length=len
+let b=modal(n,'确认删除 '+num+' 笔账单？',512,d)
+tx(b,num===6?'涉及 5 位托运人':num===2?'平安物流  ·  2 笔':'平安物流  ·  杭州 → 宁波',20,92,17,2);tx(b,'删除后无法在小程序内恢复。',20,148,15,1,R)
+bottom(n,'确认删除','removed'+num,'取消',d,'danger')
+if(num===6)status(extra('removed6','已清空',W),'empty')
+else {let r=home(extra('removed'+num,'删除后账本',W),num===1?[1,2,3,4,5]:[1,2,4,5]);notice(r,'已删除 '+num+' 笔账单',669,'ok')}
+}
+for(let [k,t] of [['multi','M'],['onePreview','O']]){preview(extra(k,'预览 · '+(t==='M'?'多位托运人':'单笔')),k);zoom(extra('zoom'+t,'查看对账明细'),k);share(extra('share'+t,'分享前确认'),k)}
+let dup=extra('dupChecked','核对重复 · 保留已补金额');correct(dup,true)
+const scenes=[['home','账本与收款'],['camera','拍单与核对'],['manual','手动记账'],['filter','筛选与对账'],['failed','断网与恢复']]
+let current='home',stack=[],timer,hTimer
+for(let [i,[k,s]] of scenes.entries()){let b=document.createElement('button');b.innerHTML='<b>0'+(i+1)+'</b>'+s+'<i>→</i>';b.onclick=()=>jump(k);b.dataset.scene=k;$('menu').appendChild(b)}
+for(let [k,n] of Object.entries(deck)){$('choose').add(new Option(n.name,k))}
+$('choose').onchange=e=>jump(e.target.value)
+function hints(){phone.classList.add('hint');clearTimeout(hTimer);hTimer=setTimeout(()=>phone.classList.remove('hint'),1600)}
+function jump(d,push=true){
+if(!deck[d])throw Error('missing '+d)
+if(push&&current!==d)stack.push(current)
+clearTimeout(timer);phone.classList.remove('hint')
+current=d;let a=deck[d];phone.replaceChildren(a);a.style.animation='show .16s ease-out';$('choose').value=d
+for(let n of $('menu').children)n.classList.toggle('active',n.dataset.scene===d)
+if(a.dataset.timer)timer=setTimeout(()=>jump(a.dataset.timer,false),d==='processing'?1750:800)
+}
+function back(){jump(stack.pop()||'home',false)}
+for(let [n,d,mode]of taps){
+if(!deck[d])throw Error('target '+d)
+if(n.closest('[data-key]')===dup&&d==='review')d='checked'
+if(mode==='timer'){n.closest('[data-key]').dataset.timer=d;continue}
+n.dataset.go=d;n.setAttribute('role','button');n.tabIndex=0;n.setAttribute('aria-label',n.name);n.onclick=e=>{e.stopPropagation();jump(d)};n.onkeydown=e=>{if(e.key==='Enter'){e.stopPropagation();n.click()}}}
+for(let s of ['pay','full','leftPay']){let a=deck[s].querySelector('[data-name="收款方式"][style*="flex"]');if(a)for(let b of a.children){b.onclick=e=>{e.stopPropagation();for(let t of a.children){t.fills=[P];t.style.boxShadow='';t.firstElementChild.fills=[G]}b.fills=[S];stroke(b,B,1.5);b.firstElementChild.fills=[B];let rec=deck[s==='full'?'paid':s==='leftPay'?'zero':'receipt'];let t=rec.querySelector('[data-name^="微信   ·"]');t.textContent=b.textContent+'   ·   2026.06.18   09:41'};b.style.cursor='pointer'}}
+function bind(el,callback){el.style.cursor='pointer';el.setAttribute('role','button');el.tabIndex=0;el.onclick=e=>{e.stopPropagation();callback()};el.onkeydown=e=>{if(e.key==='Enter'){e.stopPropagation();el.click()}}}
+for(let k of ['batch','all','selected','one','none']){
+let page=deck[k],arr=k==='selected'?[0,3]:[0,1,2,3,4,5],selected=new Set(k==='none'?[]:k==='all'?arr:k==='one'?[0]:[0,3])
+let heading=page.querySelector('[data-name^="已选 "]'),top=page.querySelector('[data-name="全选"],[data-name="取消全选"]'),v=child(page,'可选列表'),out=child(page,'导出对账单'),del=page.querySelector('[data-name^="删除 "]'),total=child(page,'选择范围').children[2]
+function refresh(){
+let a=arr.filter(i=>selected.has(i)),count=a.length
+heading.textContent='已选 '+count+' / '+arr.length+' 笔';top.firstElementChild.textContent=count===arr.length?'取消全选':'全选'
+total.textContent=cents(a.reduce((r,i)=>r+data[i][3],0));child(del,'文案').textContent=count?'删除 '+count+' 笔':'删除'
+for(let el of [out,del]){el.style.opacity=count?'1':'.35';el.style.pointerEvents=count?'auto':'none'}
+for(let [j,row] of [...v.children].entries()){let i=arr[j],on=selected.has(i);row.fills=[on?S:W];child(row,'勾选').remove();check(row,13,31,on);row.dataset.go='item'+i;bind(row,()=>{if(on)selected.delete(i);else selected.add(i);refresh()})}
+bind(top,()=>{selected=new Set(count===arr.length?[]:arr);refresh()})
+let normal=a.join()==='0,3'
+out.dataset.go=normal?'preview':count===6?'multi':'onePreview'
+bind(out,()=>{
+if(!count)return
+if(normal||count===6){jump(out.dataset.go);return}
+let due=a.reduce((r,i)=>r+data[i][3]-data[i][4],0),clients=new Set(a.map(i=>data[i][0]))
+for(let key of ['onePreview','zoomO','shareO']){
+let page=deck[key],paper=child(page,'横向 A4 · 可编辑对账单'),parent=paper.parentElement
+let b=pdf(parent,a,key==='zoomO'?734:353,key==='zoomO'?0:20,key==='zoomO'?0:326);paper.replaceWith(b);if(key!=='zoomO')shadow(b)
+if(key==='zoomO')continue
+let h=child(page,'范围与余额');h.children[0].textContent=clients.size===1?[...clients][0]:clients.size+' 位托运人'
+let label=h.children[1];label.firstElementChild.textContent=count+' 笔';h.children[3].textContent=cents(due)
+page.querySelector('[data-name^="请核对账单明细"]').textContent=clients.size>1?'含多位托运人的账单，请核对接收人。':'请核对账单明细，再到微信选择接收人。'
+if(key==='onePreview')bind(b,()=>jump('zoomO'))
+}
+jump('onePreview')})
+bind(del,()=>{if(!count)return
+let screen=deck.delete,scope=child(screen,'确认删除 2 笔账单？')
+scope.children[1].textContent='确认删除 '+count+' 笔账单？'
+let clients=new Set(a.map(i=>data[i][0]));scope.children[3].textContent=(clients.size>1?clients.size+' 位托运人':[...clients][0])+'  ·  '+count+' 笔';let len=taps.length
+screen.firstElementChild.style.display=''
+for(let e of screen.querySelectorAll('[data-go="batch"]'))bind(e,()=>jump(k))
+let ok=child(screen,'确认删除');bind(ok,()=>{if(count===6){jump('removed6');return}
+let rem=extra('removed2','删除后账本',W);home(rem,[0,1,2,3,4,5].filter(i=>!selected.has(i)),0,'',false);let tag=notice(rem,'已删除 '+count+' 笔账单   ·   返回演示起点',669,'ok');bind(tag,()=>jump('home'));taps.length=len;jump('removed2')})
+jump('delete')})
+}
+refresh()
+}
+
+phone.onclick=hints;document.onkeydown=e=>{if(e.key==='Escape')back();if(e.key==='?')hints()}
+function size(){let m=innerWidth<=760,k=Math.min(m?(innerWidth-4)/393:1,(innerHeight-(m?52:58))/853);$('wrap').style.width=px(393*k);$('wrap').style.height=px(853*k);phone.style.transform='scale('+k+')'}
+window.onresize=size;size();jump('home',false)
+</script></html>
