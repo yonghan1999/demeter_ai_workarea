@@ -80,11 +80,13 @@ const AUDIT: &str = "SELECT e.id,e.tenant_id,e.action,e.resource_id,e.request_id
     CASE WHEN e.action IN ('BILL_DELETED','BILLS_BATCH_DELETED','ADMIN_BILLS_BATCH_DELETED') THEN 'BILL_BATCH'
          WHEN e.action LIKE '%PAYMENT%' THEN 'PAYMENT' WHEN e.action LIKE '%OCR%' THEN 'OCR_TASK'
          WHEN e.action LIKE '%BILL%' THEN 'BILL' WHEN e.action LIKE '%TENANT%' THEN 'TENANT' ELSE 'USER' END AS aggregate_type,
-    coalesce(e.details->>'aggregateId',e.details->>'task',
+    coalesce(e.details->>'aggregateId',e.details->>'task',task.public_id,
         CASE WHEN e.action IN ('BILL_DELETED','BILLS_BATCH_DELETED','ADMIN_BILLS_BATCH_DELETED')
               THEN 'batch:legacy-'||e.id::text
              WHEN e.action LIKE '%TENANT%' THEN e.tenant_id ELSE e.resource_id::text END) AS aggregate_id
-    FROM audit_events e LEFT JOIN reversals r ON e.tenant_id=r.tenant_id AND e.resource_id=r.payment_id
+    FROM audit_events e LEFT JOIN ocr_tasks task ON e.action LIKE '%OCR%'
+        AND task.tenant_id=e.tenant_id AND task.id=e.resource_id
+    LEFT JOIN reversals r ON e.tenant_id=r.tenant_id AND e.resource_id=r.payment_id
         AND e.action IN ('PAYMENT_REVERSED','ADMIN_PAYMENT_REVERSED')";
 const LEDGER:&str="SELECT p.id,p.tenant_id,p.bill_id,p.amount_cents::numeric/100 AS amount,p.method,p.paid_at,
     CASE WHEN r.payment_id IS NULL THEN 'ACTIVE' ELSE 'REVERSED' END AS status,r.reason,r.reversed_at
@@ -99,7 +101,15 @@ const USERS: &str = "SELECT id,tenant_id,display_name,masked,lookup,
 const ANOMALIES: &str = "SELECT id,tenant_id,code,amount_cents,paid_cents,outstanding_cents FROM
     bill_balances WHERE paid_cents<0 OR outstanding_cents<0";
 const TASKS: &str = "SELECT public_id AS id,tenant_id,upper(status) AS
-    status,attempt_count,max_attempts,error_code,error_message,next_attempt_at,updated_at,created_at,cleanup_started_at
+    status,attempt_count,max_attempts,error_code,error_message,
+    CASE WHEN status IN ('pending','retrying') THEN next_attempt_at END AS next_attempt_at,
+    updated_at,created_at,cleanup_started_at,
+    CASE WHEN cleanup_started_at IS NOT NULL THEN '已开始清理'
+         WHEN completed_at<=statement_timestamp()-interval '30 days' THEN '已过保留期'
+         ELSE '保留中' END AS retention,
+    CASE WHEN status IN ('pending','retrying') THEN
+         greatest(0,floor(extract(epoch FROM statement_timestamp()-next_attempt_at)/60)) END AS waiting,
+    (cleanup_started_at IS NULL AND completed_at>statement_timestamp()-interval '30 days') AS retained
     FROM ocr_tasks";
 const RUNS: &str = "SELECT id,job,status,started_at,finished_at,round(extract(epoch FROM finished_at - started_at),2) AS seconds,counts,alert FROM maintenance_runs";
 
@@ -225,6 +235,8 @@ fn view(path: &str) -> Result<View> {
                 ("max_attempts", "上限"),
                 ("error_code", "错误分类"),
                 ("error_message", "错误摘要"),
+                ("retention", "原图保留状态"),
+                ("waiting", "到期后等待分钟"),
                 ("next_attempt_at", "下次尝试"),
                 ("updated_at", "更新时间"),
             ],
@@ -355,9 +367,7 @@ fn row(path: &str, v: Value, spec: &View, operate: bool) -> Row {
         "/admin/bill" => link = format!("/admin/payments?billId={safe}"),
         "/admin/payment-reconciliation" => link = format!("/admin/bills/{safe}"),
         "/admin/payments" if active => action("reverse", "冲正"),
-        "/admin/ocr" if v["status"] == "FAILED" && v["cleanup_started_at"].is_null() => {
-            action("retry", "重试")
-        }
+        "/admin/ocr" if v["status"] == "FAILED" && v["retained"] == true => action("retry", "重试"),
         "/admin" | "/admin/audit" => link = format!("/admin/audit/{safe}"),
         _ => {}
     }
@@ -466,7 +476,7 @@ pub(super) async fn page(app: &App, path: &str, params: &Params, csrf: String) -
             value: param(params, name).into(),
         })
         .collect();
-    let page_size = if kind == "/admin/ocr" { 20 } else { 30 };
+    let page_size = 30;
     let selection = data::Selection {
         kind,
         source: spec.source,

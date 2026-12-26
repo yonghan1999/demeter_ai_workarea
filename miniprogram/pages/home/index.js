@@ -1,4 +1,6 @@
 ﻿const billService = require('../../services/bill-service');
+const watchOcr = require('../../services/ocr-watch');
+const { needsReview } = require('../../utils/ocr-state');
 const { money } = require('../../utils/format');
 const { withSystemLayout } = require('../../utils/system');
 
@@ -36,6 +38,8 @@ Page(withSystemLayout({
     tabs: [],
     unmergedOcr: 0,
     pendingOcr: 0,
+    ocrError: false,
+    ocrResume: null,
     total: 0,
     loading: true,
     initialLoading: true,
@@ -45,6 +49,7 @@ Page(withSystemLayout({
     paymentLoading: false,
     paymentSubmitting: false,
     paymentPending: false,
+    legacyOcrPayment: false,
     paymentBill: null,
     paymentAmount: '',
     paymentMethod: 'wechat',
@@ -86,6 +91,7 @@ Page(withSystemLayout({
   },
 
   async onShow() {
+    this.hidden = false;
     this.clearPreviousAccountData();
     getBillExportService().cleanupStaleFiles();
     this.refreshTabs();
@@ -108,7 +114,13 @@ Page(withSystemLayout({
     return false;
   },
 
+  onHide() {
+    this.hidden = true;
+    if (this.ocrWatcher) this.ocrWatcher.stop();
+  },
+
   onUnload() {
+    this.onHide();
     this.loadSeq = (this.loadSeq || 0) + 1;
     this.paymentSeq = (this.paymentSeq || 0) + 1;
     this.touchState = null;
@@ -121,13 +133,14 @@ Page(withSystemLayout({
   },
 
   clearAccountData() {
+    if (this.ocrWatcher) this.ocrWatcher.stop();
     this.loadSeq = (this.loadSeq || 0) + 1;
     this.paymentSeq = (this.paymentSeq || 0) + 1;
     this.paymentCommand = null;
     this.loadedActor = '';
     this.touchState = null;
     this.setData({
-      bills: [], total: 0, pendingOcr: 0, unmergedOcr: 0,
+      bills: [], total: 0, pendingOcr: 0, unmergedOcr: 0, ocrResume: null, ocrError: false,
       batchMode: false, selectedIds: [], selectedAmount: '¥0.00',
       allSelected: false, selectionLimitMessage: '', deleteConfirmation: null,
       filterOpen: false, operatingId: '', paymentOpen: false,
@@ -206,21 +219,11 @@ Page(withSystemLayout({
         this.setData({ loading: false, initialLoading: false, loadFailed: true });
         return;
       }
-      const tasks = await billService.listUnreadOcrTasks();
-      if (loadSeq !== this.loadSeq) return;
-      const currentActor = billService.currentActorId();
-      if (!currentActor || currentActor !== actorAfterBills) {
-        this.clearAccountData();
-        this.setData({ loading: false, initialLoading: false, loadFailed: true });
-        return;
-      }
       const batchMode = this.data.batchMode && bills.length > 0;
-      this.loadedActor = currentActor;
+      this.loadedActor = actorAfterBills;
       this.setData({
         bills: bills.map((bill) => ({ ...bill, offset: 0, selected: false })),
         total: bills.length,
-        pendingOcr: tasks.filter((task) => task.status === 'processing').length,
-        unmergedOcr: tasks.filter((task) => task.status === 'completed' && !task.merged).length,
         loading: false,
         initialLoading: false,
         loadFailed: false,
@@ -230,6 +233,7 @@ Page(withSystemLayout({
         allSelected: false,
         selectionLimitMessage: ''
       });
+      if (!this.hidden) this.loadOcr();
     } catch (error) {
       if (loadSeq !== this.loadSeq) return;
       this.clearAccountData();
@@ -240,6 +244,41 @@ Page(withSystemLayout({
       });
       wx.showToast({ title: '账单加载失败，请重试', icon: 'none' });
     }
+  },
+
+  loadOcr() {
+    if (this.ocrWatcher) this.ocrWatcher.stop();
+    this.ocrWatcher = watchOcr(billService, {
+      unread: true,
+      update: tasks => {
+        if (this.clearPreviousAccountData()) return;
+        const remaining = tasks.filter(needsReview);
+        const next = remaining[0];
+        this.setData({
+          pendingOcr: tasks.filter(t => t.status === 'processing').length,
+          unmergedOcr: remaining.length, ocrError: false,
+          ocrResume: next ? { id: next.id, count: next.remainingCount } : null
+        });
+      },
+      error: () => {
+        if (!this.clearPreviousAccountData()) this.setData({ ocrError: true });
+      }
+    });
+    return this.ocrWatcher.start();
+  },
+
+  resumeOcr() {
+    if (!this.hasCurrentAccountData() || this.data.batchMode || !this.data.ocrResume) return;
+    wx.navigateTo({ url: '/pages/ocr-review/index?id=' + encodeURIComponent(this.data.ocrResume.id) });
+  },
+
+  captureOcr() {
+    if (!this.data.batchMode) wx.navigateTo({ url: '/pages/ocr-camera/index?capture=1' });
+  },
+
+  copyTrip() {
+    if (this.data.batchMode || !this.hasCurrentAccountData() || !this.data.bills.length) return;
+    wx.navigateTo({ url: '/pages/bill-form/index?mode=create&copyId=' + this.data.bills[0].id });
   },
 
   retryLoad() {
@@ -624,7 +663,7 @@ Page(withSystemLayout({
       const payload = prepared.command.payload;
       this.setData({
         paymentLoading: false,
-        paymentPending: prepared.pending,
+        paymentPending: prepared.pending, legacyOcrPayment: !!prepared.legacyOcr,
         paymentBill: {
           ...resolvedBill,
           amountDisplay: money(resolvedBill.amount),
@@ -639,8 +678,8 @@ Page(withSystemLayout({
       if (sequence !== this.paymentSeq || !this.data.paymentOpen) return;
       this.paymentCommand = null;
       this.setData({ paymentLoading: false, paymentBill: null,
-        paymentError: error.code === 'AUTH_IDENTITY_CHANGED'
-          ? '登录账号已变化，请重新打开页面'
+        paymentError: error.code === 'OCR_PAYMENT_REVIEW' ? error.message
+          : error.code === 'AUTH_IDENTITY_CHANGED' ? '登录账号已变化，请重新打开页面'
           : '无法加载最新待收金额，请稍后重试' });
     }
   },
@@ -705,6 +744,12 @@ Page(withSystemLayout({
       await this.loadData();
     } catch (error) {
       if (sequence !== this.paymentSeq || !this.data.paymentOpen) return;
+      if (error.code === 'PAYMENT_REVERSED') {
+        this.paymentCommand = null;
+        this.setData({ paymentBill: null, paymentError: error.message });
+        await this.loadData();
+        return;
+      }
       const uncertain = !error.statusCode || error.statusCode === 408
         || error.statusCode === 429 || error.statusCode >= 500
         || error.code === 'CONCURRENT_OPERATION';

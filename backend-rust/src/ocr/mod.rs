@@ -1,4 +1,6 @@
+mod image;
 pub mod provider;
+pub mod review;
 pub mod storage;
 pub mod worker;
 use crate::{
@@ -20,34 +22,6 @@ pub struct Upload {
     pub name: String,
     pub mime: String,
     pub hint: String,
-}
-
-fn dimensions(mime: &str, b: &[u8]) -> Result<()> {
-    let matches = match mime {
-        "image/png" => b.starts_with(b"\x89PNG\r\n\x1a\n") && b.get(12..16) == Some(b"IHDR"),
-        "image/jpeg" => b.starts_with(&[255, 216, 255]),
-        "image/webp" => b.starts_with(b"RIFF") && b.get(8..12) == Some(b"WEBP"),
-        "image/heic" | "image/heif" => {
-            b.get(4..8) == Some(b"ftyp")
-                && matches!(
-                    b.get(8..12),
-                    Some(b"heic" | b"heix" | b"hevc" | b"hevx" | b"mif1" | b"msf1")
-                )
-        }
-        "" => return Err(Error::rule("无法识别图片类型")),
-        _ => return Err(Error::rule("仅支持 JPEG、PNG、WebP、HEIC 或 HEIF 图片")),
-    };
-    if !matches {
-        return Err(Error::rule("图片内容与声明的文件类型不一致"));
-    }
-    let size = imagesize::blob_size(b).map_err(|_| Error::rule("无法解析识别图片"))?;
-    if size.width == 0 || size.height == 0 {
-        return Err(Error::rule("无法读取图片尺寸"));
-    }
-    if size.width > 12000 || size.height > 12000 || size.width * size.height > 40_000_000 {
-        return Err(Error::rule("识别图片尺寸超过允许范围"));
-    }
-    Ok(())
 }
 
 impl Upload {
@@ -84,7 +58,7 @@ impl Upload {
                 .collect()
         };
         self.mime = self.mime.trim().to_ascii_lowercase();
-        dimensions(&self.mime, &self.bytes)?;
+        image::dimensions(&self.mime, &self.bytes)?;
         Ok(self)
     }
 }
@@ -104,6 +78,8 @@ pub struct Task {
     digest: Vec<u8>,
     hint: String,
     result: Option<Value>,
+    #[sqlx(default)]
+    candidate_count: Option<i32>,
     attempt_count: i32,
     max_attempts: i32,
     error_code: Option<String>,
@@ -125,6 +101,17 @@ impl Task {
             "attemptCount":self.attempt_count,"maxAttempts":self.max_attempts,"errorCode":self.error_code,
             "errorMessage":self.error_message,"startedAt":self.started_at,"completedAt":self.completed_at,
             "createdAt":self.created_at,"updatedAt":self.updated_at});
+        // Imported and older successful tasks may still carry a provider's
+        // payment status. Never expose it as an authorization to collect.
+        if let Some(rows) = value
+            .get_mut("result")
+            .and_then(|r| r.get_mut("bills"))
+            .and_then(Value::as_array_mut)
+        {
+            for row in rows.iter_mut().filter(|v| v.is_object()) {
+                row["status"] = json!("unpaid");
+            }
+        }
         value.as_object_mut().unwrap().retain(|_, v| !v.is_null());
         value
     }
@@ -172,7 +159,7 @@ pub async fn list(
             let rows=sqlx::query_as(
                 "SELECT id,public_id,status,original_filename,content_type,size_bytes,digest,hint,
                   attempt_count,max_attempts,error_code,error_message,started_at,completed_at,
-                  created_at,updated_at,cleanup_started_at,result-'bills' AS result
+                  created_at,updated_at,cleanup_started_at,result-'bills' AS result,jsonb_array_length(result->'bills') AS candidate_count
                  FROM ocr_tasks WHERE tenant_id=$1 AND ($2::text IS NULL OR status=$2)
                  ORDER BY created_at DESC,id DESC LIMIT $3 OFFSET $4",
             )
@@ -315,9 +302,7 @@ pub async fn retry(
             if task.status != "failed" {
                 return Err(Error::rule("Only a failed OCR task can be retried"));
             }
-            if task.cleanup_started_at.is_some()
-                || !storage.path(tenant, &task.public_id)?.is_file()
-            {
+            if task.expired() || !storage.path(tenant, &task.public_id)?.is_file() {
                 return Err(Error::rule(
                     "The OCR source image retention period has expired",
                 ));
@@ -356,7 +341,8 @@ async fn reset(conn: &mut PgConnection, tenant: &str, id: i64) -> Result<Task> {
 pub(crate) async fn requeue(conn: &mut PgConnection, tenant: &str, id: i64) -> Result<()> {
     let changed=sqlx::query("UPDATE ocr_tasks SET status='pending',attempt_count=0,next_attempt_at=clock_timestamp(),
         started_at=NULL,completed_at=NULL,error_code=NULL,error_message=NULL,updated_at=clock_timestamp(),version=version+1
-        WHERE tenant_id=$1 AND id=$2 AND status='failed' AND cleanup_started_at IS NULL")
+        WHERE tenant_id=$1 AND id=$2 AND status='failed' AND cleanup_started_at IS NULL
+        AND completed_at>statement_timestamp()-interval '30 days'")
         .bind(tenant).bind(id).execute(conn).await?;
     if changed.rows_affected() != 1 {
         return Err(Error::Conflict("Task cannot be retried"));

@@ -64,6 +64,9 @@ pg_ctl -D "$work/data" -l "$work/server.log" -o "-h 127.0.0.1 -p $port -k '' -c 
 export DEMETER_DATABASE_URL="postgresql://sandbox_runner:$runner@127.0.0.1:$port/phase1_sandbox"
 mkdir "$work/images"
 export DEMETER_OCR_ROOT="$work/images"
+if [ "$1" != migration ]; then
+    cargo test --locked --test volume -- --ignored
+fi
 export DEMETER_ENV=development DEMETER_WECHAT=fake
 if [ "$1" = test ] || [ "$1" = diff ] || [ "$1" = demo ]; then
     export DEMETER_TEST_WORKER="postgresql://sandbox_worker:$worker@127.0.0.1:$port/phase1_sandbox"

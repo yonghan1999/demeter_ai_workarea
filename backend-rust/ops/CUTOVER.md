@@ -4,7 +4,7 @@
 
 ## 先准备证据
 
-- 指定值班负责人、停写窗口、预计恢复点、最长中断时长、超过窗口后的决策人。记录旧版本、新提交、镜像摘要、数据库版本、V1–V7 校验结果和各项核对人员。口令、完整身份、令牌、URL 参数、原图和提示内容留在受控环境内。
+- 指定值班负责人、停写窗口、预计恢复点、最长中断时长、超过窗口后的决策人。记录旧版本、新提交、镜像摘要、数据库版本、V1–V8 校验结果和各项核对人员。口令、完整身份、令牌、URL 参数、原图和提示内容留在受控环境内。
 - 在新空库建立 README 所列角色，由独立迁移进程运行 migrate 和 validate。通过专用导入身份写入，结束后撤回导入权限。运行账号不持有迁移凭据。各角色不得混用连接串。
 - 从旧客户端清点本地草稿、待确认建单和编辑、待确认收款、OCR 合并日志、旧合并标记。尽量在旧服务完成或取消每条命令再停写。不得以清空客户端存储代替核账。保留原命令、键和结果的受控对照记录。
 - 真机验证静默续期保持相同的用户 ID 和 tenantId。上线前用合成数据验证 HTTPS、限流、上传、导出、分页、支付、冲正、管理登录和卷权限。核对 Qwen 区域、费用、授权和日志处理。旧域名只转发业务 API，管理台经独立内网 HTTPS 和访问控制，健康端口仅在本机使用。
@@ -21,7 +21,8 @@
 | bills.amount、payments.amount | 使用十进制定点乘 100，必须整分且在 1–9999999999 分。拒绝舍入、浮点中转、负值和越界。旧 paid_amount 与 status 只用于比对新流水推导值。 |
 | payments | 保留原 id、bill_id、租户、method、paid_at、reference_no、note、创建人和时间，写 payments。source_key 必须直接来自原 payments.idempotency_key。切勿从新 commands 反填手工导入的键。已冲正项同时写 reversals，引用同租户同账单的原 payment_id，保留 reversed_at、reversed_by、reversal_reason。每笔最多一次。 |
 | bills.creation_idempotency_key、支付与冲正键、business_command_replays | 映射为 commands，按租户、操作和原键唯一。保留原账单或流水外键，编辑和恢复还需原响应快照。详见下节。 |
-| ocr_tasks、ocr_retry_commands | 保留 public_id、内部 id、用户、版本、状态、尝试、错误分类、时间、文件类型和字节数。原内容 SHA-256 转成 32 字节 digest。upload_key 与去首尾空格的 hint 关联，重试保留 tenant_id、command_key 与 task_id。result 是 JSON 对象，保留 provider、providerRequestId 和 bills 的数组顺序。禁止重新排序或自动合并。 |
+| ocr_tasks、ocr_retry_commands | 保留 public_id、内部 id、用户、版本、状态、尝试、错误分类、时间、文件类型和字节数。原内容 SHA-256 转成 32 字节 digest。保留历史 max_attempts（1 到 20）和 attempt_count。upload_key 与去首尾空格的 hint 关联，重试保留 tenant_id、command_key 与 task_id。result 是 JSON 对象，保留 provider、providerRequestId 和 bills 的数组顺序。禁止重新排序或自动合并。 |
+| ocr_volume | V8 在目标库生成唯一标识。首次绑定只针对核验过的对应卷。恢复须还原匹配的数据库和 `.demeter-volume`。 |
 | OCR 原图与清理记录 | 复制至专用卷，文件名为租户公开串 UTF-8 的小写 SHA-256 十六进制、连字符、小写任务 UUID 和 .image 后缀。逐个比对原图摘要。保留 cleanup_started_at、storage_deleted_at。历史存储键禁止直接作为路径。缺图且未标记清理的任务需逐项处理。 |
 | audit_events 和管理员命令 | 按租户保留事件时间、主体、动作、对象类型与标识、request_id 和经脱敏的 details。新表用 resource_id 存内部数字 ID，租户事件用 0，公开串保存在 details。系统操作标明来源，无法无损映射的历史保留在只读加密归档并出具差异表。管理员旧键同样检查未完成命令，不能直接拷贝旧摘要。 |
 
@@ -29,7 +30,7 @@
 
 1. 对每个未完成请求确认旧库事务是否提交。按租户、操作、键、账单、流水、金额与时间逐条对应。没有查清的收款阻止切换。先停止旧 Worker 领新任务，等待使用中的租约结束并核对供应商结果，不迁移活租约。重复识别会产生额外费用。
 2. 对待重试的已提交请求，使用原始规范化请求重建 Rust 的命令序列化和 SHA-256。按当前版本的 `billing::Command`、`Fields`、`Receipt` 和 `billing/write.rs` 复核，金额用分，保留显式传入时间与省略时间的区别、If-Match 原版本、去重排序后的标签和批量 ID、原因和可选字段。创建读取当前实体，支付和冲正读取当前流水，编辑及恢复需要原快照。禁止从已修改的实体猜原请求、填假指纹或释放已删单的原键。缺失原文时须在旧平台完结命令并确认客户端不再重试，或明确保留冲突保护并人工处理。未解决前不开放写入。
-3. OCR 候选前端索引从 0 开始，键后缀从 1 开始。`ocr-merge-{publicId}-{index+1}` 和 `ocr-payment-{publicId}-{index+1}` 必须关联同一份原始候选。已建单但支付结果不明时先查原流水再续作。旧合并标记只允许人工核对。
+3. OCR 候选前端索引从 0 开始，键后缀从 1 开始。`ocr-merge-{publicId}-{index+1}` 和 `ocr-payment-{publicId}-{index+1}` 必须关联同一份原始候选。已建单但收款结果不明时先查原键、流水和冲正记录。保留首次命令，已冲正的记录不得自动补收。旧合并标记只允许人工核对。新端补录使用独立的 `ocr-merge-{publicId}-extra-…`，不得挤占、替换或重排原候选序号。
 4. 校正 accounts、bills、payments、ocr_tasks、audit_events 等所有显式导入主键的 identity 序列。使用对应表最大 ID 与已有序列值的较大者，空表注意 is_called。公开数字不能超过 9007199254740991。不要在切换前用真实业务写入试号。
 
 ## 逐笔防重核验
@@ -48,7 +49,19 @@ python3 ops/verify-cutover.py "$out/source.jsonl" "$out/target.jsonl"
 psql -X -v ON_ERROR_STOP=1 -f ops/reconcile.sql
 ```
 
-离线比较器仅需 Python 3.10+ 标准库。清单只输出原键的 SHA-256 摘要，按操作、租户、账单和流水双向比较，核对版本、金额、实收、状态、日期、删除标记、付款方式及建单、收款、冲正原键。即使新库两处一起填错也会与来源不符。空文件、截断、重复、错挂、缺失和差异均以非零状态退出。确无账单时需另行确认两侧为空。禁止由目标清单生成来源清单。清单不比较不同语言的请求指纹，不能替代未决命令原文、编辑和恢复快照、身份和其他字段的核对。所有异常查询须为零行，所有差异和未决请求必须处置后才能开写。
+在同一个停写窗口、所有 OCR 作业和清理均已停稳时，从同一恢复点再导出 OCR 清单。使用同一受控目录和 `umask 077`。额外授予只读身份查看两侧识别任务、重试命令、建单与收款键、目标卷标识和原图的必要权限。清单包含原始候选内容，按业务数据保护，不放入仓库、普通日志或工单。确保客户端和库使用 UTF-8，目标卷已挂到 `DEMETER_OCR_ROOT`。
+
+```sh
+mysql --batch --raw --skip-column-names --default-character-set=utf8mb4 < ops/source-ocr.sql > "$out/source-ocr.jsonl"
+psql -XAtq -v ON_ERROR_STOP=1 -f ops/target-ocr.sql > "$out/target-ocr.jsonl"
+python3 ops/verify-ocr.py "$out/source-ocr.jsonl" "$out/target-ocr.jsonl" --volume "$DEMETER_OCR_ROOT"
+```
+
+`verify-ocr.py` 用于首次切换前。按租户和任务核对公开与内部标识、版本、尝试、错误码、文件属性、说明和原键摘要、重试归属，逐位比较候选及其空值，金额按分。检查旧合并与收款键绑定同一张单，核对原图的文件名、大小及 SHA-256。两侧都未保留候选原序的情况仍须以独立备份与旧客户端留存记录核实。若有活租约、清理中断、漏图、多图、错挂、错序或任何非零退出码，停止切换并查明原因。另行核实时间、原文件名、原始卷和人工未决命令。
+
+完成清点后，用卷属主执行 [README 的绑定步骤](../README.md#ocr-与-worker)。从旧系统首次导入已有对象、尚无标识时才加 `--verified-existing`。已绑定卷禁止覆盖标识，恢复时直接比对原标识。四角色启动时都校验。启用任何删除操作前核对共享挂载、探针 `/ready`、`/ready/ocr` 和监控。新端一旦产生业务写入，旧库不再具有相同清单，补录键也超出旧库的数字序号范围，转入下文的增量处置。
+
+两项离线比较仅需 Python 3.10+ 标准库。账本清单中的原键仅输出 SHA-256 摘要，按操作、租户、账单和流水双向比较，核对版本、金额、实收、状态、日期、删除标记、付款方式及建单、收款、冲正原键。即使新库两处一起填错也会与来源不符。空文件、截断、重复、错挂、缺失和差异均以非零状态退出。确无账单时需另行确认两侧为空。禁止由目标清单生成来源清单。清单不比较不同语言的请求指纹，不能替代未决命令原文、编辑和恢复快照、身份和其他字段的核对。所有异常查询须为零行，所有差异和未决请求必须处置后才能开写。
 
 ## 冷备与恢复演练
 

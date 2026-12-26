@@ -8,7 +8,9 @@ const pagePath = path.resolve(__dirname, '../pages/ocr-camera/index.js');
 
 test('OCR upload sends the trimmed hint and supports an omitted hint', async () => {
   const uploads = [];
-  global.wx = { getStorageSync: () => ({ id: 11, tenantId: 'alpha' }) };
+  const storage = new Map();
+  global.wx = { getStorageSync: key => key === 'demeter:auth:user' ? { id: 11, tenantId: 'alpha' } : storage.get(key),
+    setStorageSync: (key, value) => storage.set(key, value) };
   require.cache[apiPath] = { id: apiPath, filename: apiPath, loaded: true, exports: {
     ensureLogin: async () => 'token',
     newIdempotencyKey: () => 'ocr-key',
@@ -48,7 +50,11 @@ test('OCR hint is saved and loaded per account', async () => {
   delete require.cache[servicePath];
   try {
     const service = require(servicePath);
-    await service.createOcrTask('/tmp/ledger.png', { recognitionHint: '  最后一列为金额  ' });
+    storage.set('demeter:ocr:recognition-hint:v1:alpha:11', '上一张私人备注');
+    assert.equal(await service.getOcrRecognitionHint(), '');
+    await service.createOcrTask('/tmp/ledger.png', { recognitionHint: '仅本页', remember: false });
+    assert.equal(await service.getOcrRecognitionHint(), '');
+    await service.createOcrTask('/tmp/ledger.png', { recognitionHint: '  最后一列为金额  ', remember: true });
     assert.equal(await service.getOcrRecognitionHint(), '最后一列为金额');
     user = { id: 12, tenantId: 'beta' };
     assert.equal(await service.getOcrRecognitionHint(), '');
@@ -106,6 +112,7 @@ test('OCR page restores the previous hint without overwriting a new edit', async
   let resolveHint;
   global.wx = { getWindowInfo: () => ({ windowWidth: 375, statusBarHeight: 20 }) };
   require.cache[servicePath] = { id: servicePath, filename: servicePath, loaded: true, exports: {
+    currentActorId: () => 'alpha:11',
     getOcrRecognitionHint: () => new Promise((resolve) => { resolveHint = resolve; })
   } };
   delete require.cache[pagePath];
@@ -126,6 +133,10 @@ test('OCR page restores the previous hint without overwriting a new edit', async
     resolveHint('旧说明');
     await nextLoad;
     assert.equal(page.data.recognitionHint, '新说明');
+    assert.equal(page.data.remember, false);
+    page.toggleRemember({ detail: { value: true } });
+    page.onRecognitionHintInput({ detail: { value: '新版式' } });
+    assert.equal(page.data.remember, true);
   } finally {
     delete require.cache[pagePath];
     delete require.cache[servicePath];

@@ -1,4 +1,42 @@
-{"bills":[
-  {"externalId":"first","shipper":"合成 OCR 甲","vehicleCargo":"平板车","date":"2026-03-01","from":"青岛","to":"广州","amount":30.01,"status":"unpaid","confidence":0.88,"fieldConfidences":{"amount":0.88}},
-  {"externalId":"second","shipper":"合成 OCR 乙","vehicleCargo":"挖机","date":"2026-03-02","from":"泉州","to":"南京","amount":50,"status":"unpaid","confidence":0.92,"fieldConfidences":{"amount":0.94}}
-]}
+{
+  "bills": [
+    {
+      "externalId": "first",
+      "shipper": "合成 OCR 甲",
+      "vehicleCargo": "平板车",
+      "date": "2026-03-01",
+      "from": "青岛",
+      "to": "广州",
+      "amount": 30.01,
+      "status": "unpaid",
+      "confidence": 0.88,
+      "fieldConfidences": {
+        "amount": 0.88,
+        "date": 0.97,
+        "shipper": 0.97,
+        "vehicleCargo": 0.97,
+        "from": 0.97,
+        "to": 0.97
+      }
+    },
+    {
+      "externalId": "second",
+      "shipper": "合成 OCR 乙",
+      "vehicleCargo": "挖机",
+      "date": "2026-03-02",
+      "from": "泉州",
+      "to": "南京",
+      "amount": 50,
+      "status": "unpaid",
+      "confidence": 0.92,
+      "fieldConfidences": {
+        "amount": 0.94,
+        "date": 0.97,
+        "shipper": 0.97,
+        "vehicleCargo": 0.97,
+        "from": 0.97,
+        "to": 0.97
+      }
+    }
+  ]
+}

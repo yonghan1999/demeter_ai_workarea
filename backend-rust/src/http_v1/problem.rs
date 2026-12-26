@@ -73,6 +73,12 @@ pub fn problem(error: Error, path: &str, id: &str) -> Response {
             "DATA_CONFLICT",
             "The request conflicts with existing data".into(),
         ),
+        UploadTimeout => (408, "UPLOAD_TIMEOUT", "图片上传超时，请重试".into()),
+        OcrStorage => (
+            503,
+            "OCR_STORAGE_UNAVAILABLE",
+            "OCR document storage is unavailable".into(),
+        ),
         Timeout => (
             503,
             "DATABASE_TIMEOUT",

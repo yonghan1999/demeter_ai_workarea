@@ -92,6 +92,9 @@ function createError(response) {
   error.statusCode = response && response.statusCode;
   error.code = data.code || '';
   error.response = response;
+  const headers = (response && response.header) || {};
+  const retryAfter = Object.keys(headers).find(key => key.toLowerCase() === 'retry-after');
+  if (retryAfter && Number(headers[retryAfter]) > 0) error.retryAfter = Number(headers[retryAfter]);
   return error;
 }
 
@@ -168,6 +171,10 @@ function uploadFile(options = {}, retryAuth = true) {
   const initialIdentity = auth ? currentIdentity() : null;
 
   const send = (token) => new Promise((resolve, reject) => {
+    if (options.cancelled && options.cancelled()) {
+      reject(new Error('已取消上传'));
+      return;
+    }
     const uploadTask = wx.uploadFile({
       url: `${API_BASE_URL}${url}`,
       filePath,
@@ -221,6 +228,33 @@ function uploadFile(options = {}, retryAuth = true) {
     }
     return uploadFile(options, retryAuth);
   });
+}
+
+function releaseImage(path) {
+  if (path) wx.getFileSystemManager().unlink({ filePath: path, fail: () => {} });
+}
+
+// Download only from the authenticated service. No bearer token in image URLs
+// and no persistent copy in user storage.
+async function downloadOriginal(taskId, retryAuth = true) {
+  const actor = currentIdentity();
+  if (!actor) throw identityChangedError();
+  const token = await ensureLogin();
+  if (!sameIdentity(actor, currentIdentity())) throw identityChangedError();
+  const response = await new Promise((resolve, reject) => wx.downloadFile({
+    url: API_BASE_URL + '/ocr/tasks/' + encodeURIComponent(taskId) + '/image',
+    header: { Authorization: 'Bearer ' + token, Accept: 'image/*' },
+    success: resolve,
+    fail: () => reject(new Error('原图下载失败，请检查网络'))
+  }));
+  const same = sameIdentity(actor, currentIdentity());
+  if (same && response.statusCode === 200 && response.tempFilePath) return response.tempFilePath;
+  releaseImage(response.tempFilePath);
+  if (!same) throw identityChangedError();
+  if (response.statusCode === 401 && retryAuth) {
+    return refreshSessionForRetry(actor, () => downloadOriginal(taskId, false));
+  }
+  throw createError(response);
 }
 
 function ensureLogin() {
@@ -285,6 +319,8 @@ module.exports = {
   API_BASE_URL,
   request,
   uploadFile,
+  downloadOriginal,
+  releaseImage,
   ensureLogin,
   getCurrentUser,
   cacheCurrentUser,

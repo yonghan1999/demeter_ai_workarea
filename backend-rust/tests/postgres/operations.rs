@@ -271,6 +271,8 @@ async fn all_console_routes_and_tenant_access() {
     admin.page(&format!("/bills/{x}")).await;
     let profile = scoped.page("/users?keyword=fake-console-a").await;
     assert!(profile.contains("fake-con…"));
+    let failed = scoped.page(&format!("/ocr?taskId={ocr}")).await;
+    assert!(failed.contains("保留中") && failed.contains("到期后等待分钟"));
     let retry = format!("/ocr/{ocr}/retry");
     admin.run(&retry, "retry", "", 303).await;
     admin.run(&retry, "retry", "", 303).await;
@@ -471,6 +473,23 @@ async fn maintenance_mutex_retention_and_reconciliation_alerts() {
         .execute(&app.db)
         .await
         .unwrap();
+    // A historical upload may have been manually retried today. Backlog is
+    // measured from when the work actually became due, including expired leases.
+    for key in ["fresh-retry", "future-lease", "overdue", "expired-lease"] {
+        send(upload(&app, &token, key, "", false), 202).await;
+    }
+    sqlx::query(
+        "UPDATE ocr_tasks SET created_at=now()-interval '1 week',
+        status=CASE WHEN upload_key LIKE '%lease' THEN 'processing' ELSE 'retrying' END,
+        lease_until=CASE upload_key WHEN 'future-lease' THEN now()+interval '1 minute'
+                      WHEN 'expired-lease' THEN now()-interval '2 hours' END,
+        next_attempt_at=CASE upload_key WHEN 'overdue' THEN now()-interval '2 hours' ELSE now() END
+        WHERE tenant_id=$1 AND status='pending'",
+    )
+    .bind(tenant)
+    .execute(&app.db)
+    .await
+    .unwrap();
     let mut held = app.db.begin().await.unwrap();
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('cleanup',73))")
         .execute(&mut *held)
@@ -507,6 +526,7 @@ async fn maintenance_mutex_retention_and_reconciliation_alerts() {
         503
     );
     assert_eq!(counts["abnormal"], 1);
+    assert_eq!(counts["stalled"], 2);
     sleep(Duration::from_millis(180)).await;
     let runs: i64 = sqlx::query_scalar("SELECT count(*) FROM maintenance_runs WHERE job='cleanup'")
         .fetch_one(&app.db)
@@ -560,6 +580,8 @@ async fn maintenance_mutex_retention_and_reconciliation_alerts() {
             200
         );
     }
+    let expired = admin.page(&format!("/ocr?taskId={public}")).await;
+    assert!(expired.contains("已开始清理") && !expired.contains(&format!("/{public}/retry")));
     admin
         .run(&format!("/ocr/{public}/retry"), "expired", "", 409)
         .await;

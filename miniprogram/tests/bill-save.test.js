@@ -398,42 +398,29 @@ test('OCR partial merge resumes only unfinished candidates with the original bod
   assert.deepEqual(otherTask.mergedBillIds, []);
 });
 
-test('OCR paid merge retries a frozen payment after response loss', async () => {
-  const taskId = 'paid-task';
-  const paymentRequests = [];
-  let paymentAttempts = 0;
-  const env = setup(async (options) => {
-    if (options.url === `/ocr/tasks/${taskId}`) {
-      return { data: { id: taskId, status: 'succeeded', result: { bills: [{
-        externalId: 'paid-line', shipper: '托运人', date: '2026-09-25',
-        from: '上海', to: '北京', amount: 100, status: 'paid', confidence: 1
-      }] } } };
+test('OCR does not collect money from model status, old edits or replay', async () => {
+  const values = ['paid', 'partially_paid', 'PAID', null];
+  const rows = values.map((status, i) => ({
+    status, shipper: '托运人' + i, date: '2026-09-25', from: '上海', to: '北京', amount: 100, confidence: 1
+  }));
+  let count = 0;
+  const env = setup(async options => {
+    if (options.url === '/ocr/tasks/cash') {
+      return { data: { id: 'cash', status: 'succeeded', result: { bills: rows } } };
     }
-    if (options.url === '/bills' && options.method !== 'POST') {
-      return { data: { content: [], totalPages: 1 } };
-    }
-    if (options.url === '/bills' && options.method === 'POST') {
-      return { data: { ...bill(), id: 71, amount: 100 }, header: { ETag: '"0"' } };
-    }
-    if (options.url === '/bills/71/payments') {
-      paymentRequests.push(structuredClone(options));
-      paymentAttempts += 1;
-      if (paymentAttempts === 1) throw Object.assign(new Error('disconnected'), { code: 'NETWORK_ERROR' });
-      return { data: {} };
-    }
-    if (options.url === '/bills/71') {
-      return { data: { ...bill(), id: 71, outstandingAmount: 200 }, header: { ETag: '"1"' } };
-    }
-    throw new Error(`unexpected ${options.url}`);
+    if (options.url === '/bills' && options.method !== 'POST') return { data: { content: [], totalPages: 1 } };
+    assert.equal(options.url, '/bills');
+    assert.equal(options.data.status, 'unpaid');
+    return { data: { ...options.data, id: ++count }, header: { ETag: '"0"' } };
   });
-  const edits = { [`${taskId}-0`]: { status: 'paid', amount: 100 } };
-  await assert.rejects(env.service.mergeOcrTask(taskId, [`${taskId}-0`], edits));
-  const result = await env.service.mergeOcrTask(taskId, [`${taskId}-0`], edits);
-  assert.equal(result.count, 1);
-  assert.equal(paymentRequests.length, 2);
-  assert.deepEqual(paymentRequests[0].data, paymentRequests[1].data);
-  assert.equal(paymentRequests[0].data.amount, 100);
-  assert.equal(paymentRequests[0].header['Idempotency-Key'], paymentRequests[1].header['Idempotency-Key']);
+  const task = await env.service.getOcrTask('cash');
+  assert.ok(task.bills.every(row => row.status === 'unpaid'));
+  const ids = task.bills.map(row => row.id);
+  const edits = Object.fromEntries(ids.map(id => [id, { status: 'paid' }]));
+  assert.equal((await env.service.mergeOcrTask('cash', ids, edits)).count, 4);
+  assert.equal((await env.service.mergeOcrTask('cash', ids, edits)).count, 0);
+  assert.equal(count, 4);
+  assert.equal(env.requests.filter(r => r.url.endsWith('/payments')).length, 0);
 });
 
 test('OCR candidates with repeated external IDs keep separate local identities', async () => {

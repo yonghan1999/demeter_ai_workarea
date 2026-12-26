@@ -96,7 +96,9 @@ test('review fields and selection stay frozen while merge is in progress', () =>
   page.toggle({ currentTarget: { dataset: { id: 'line-1' } } });
   page.toggleAll();
   page.setField({ currentTarget: { dataset: { id: 'line-1', field: 'shipper' } }, detail: { value: '变更' } });
-  page.setStatus({ currentTarget: { dataset: { id: 'line-1', status: 'paid' } } });
+  assert.equal(page.setStatus, undefined);
+  page.editRow({ currentTarget: { dataset: { id: 'line-1' } } });
+  assert.equal(page.data.editor, null);
   page.setDate({ currentTarget: { dataset: { id: 'line-1' } }, detail: { value: '2026-10-01' } });
   assert.deepEqual(page.data.reviewBills, original);
   assert.deepEqual(page.data.selectedIds, ['line-1', 'line-2']);
@@ -152,6 +154,10 @@ test('merge validates all selected bills and ignores incomplete unselected bills
 
   page.setField({ currentTarget: { dataset: { id: 'line-2', field: 'to' } }, detail: { value: '北京' } });
   page.setField({ currentTarget: { dataset: { id: 'line-3', field: 'amount' } }, detail: { value: '0.01' } });
+  for (const id of ['line-1', 'line-2', 'line-3']) {
+    page.editRow({ currentTarget: { dataset: { id } } });
+    page.confirmRow({ currentTarget: { dataset: { choice: 'distinct' } } });
+  }
   await page.merge();
 
   assert.deepEqual(merged.ids, ['line-1', 'line-2', 'line-3']);
@@ -159,8 +165,9 @@ test('merge validates all selected bills and ignores incomplete unselected bills
   assert.equal(merged.edits['line-3'].amount, '0.01');
 });
 
-test('validation feedback alone does not count as an unsaved review edit', async () => {
+test('validation alone can leave freely, failed draft persistence warns on exit', async () => {
   const { page, modals } = setup({
+    saveOcrRows: () => { throw new Error('storage full'); },
     getOcrTask: async () => ({
       id: 'task-1', status: 'completed', merged: false, mergedBillIds: [],
       bills: [{ id: 'line-1', confidence: 1, shipper: '托运人', from: '上海', to: '上海', date: '2026-10-01', amount: 100 }]
@@ -181,7 +188,7 @@ test('validation feedback alone does not count as an unsaved review edit', async
     page.setField({ currentTarget: { dataset: { id: 'line-1', field: 'to' } }, detail: { value: '北京' } });
     page.back();
     assert.equal(modals.length, 1);
-    assert.equal(modals[0].title, '放弃复核更改？');
+    assert.equal(modals[0].title, '草稿未保存');
   } finally {
     delete global.getCurrentPages;
   }

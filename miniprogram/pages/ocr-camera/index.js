@@ -1,119 +1,129 @@
 const billService = require('../../services/bill-service');
+const { uploadFailure } = require('../../utils/ocr-state');
 const { withSystemLayout, safeBack } = require('../../utils/system');
 
 Page(withSystemLayout({
   data: {
-    imagePath: '',
-    recognitionHint: '',
-    recognitionHintLoading: true,
-    primaryText: '拍摄账本',
-    submitting: false,
-    primaryDisabledClass: '',
-    cameraDenied: false,
-    errorMessage: '',
-    uploadProgress: 0
+    imagePath: '', recognitionHint: '', remember: false, recognitionHintLoading: true,
+    submitting: false, cameraDenied: false, errorMessage: '', uploadProgress: 0, blocked: false
   },
 
-  async onLoad() {
+  async onLoad(options) {
+    this.owner = billService.currentActorId();
+    this.attempt = 0;
+    if (options.capture === '1') this.takePhoto();
     try {
       const recognitionHint = await billService.getOcrRecognitionHint();
+      if (this.disposed || !this.sameOwner()) return;
+      this.owner = billService.currentActorId();
       if (!this.recognitionHintEdited && !this.data.submitting) {
-        this.setData({ recognitionHint });
+        this.setData({ recognitionHint, remember: Boolean(recognitionHint) });
       }
     } catch (error) {
-      // 上传流程仍会负责登录和账号变化校验，回显失败不阻塞新建任务。
+      if (!this.disposed) this.sameOwner();
     } finally {
-      this.setData({ recognitionHintLoading: false });
+      if (!this.disposed) this.setData({ recognitionHintLoading: false });
     }
   },
 
+  sameOwner() {
+    if (!this.owner || this.owner === billService.currentActorId()) return !this.data.blocked;
+    this.attempt += 1;
+    if (this.uploadTask) this.uploadTask.abort();
+    this.uploadTask = null;
+    this.setData({ imagePath: '', recognitionHint: '', submitting: false, blocked: true,
+      errorMessage: '登录账号已变化，请重新打开页面' });
+    return false;
+  },
+
+  onShow() {
+    this.sameOwner();
+  },
+
+  onUnload() {
+    this.disposed = true;
+    this.attempt += 1;
+    if (this.uploadTask) this.uploadTask.abort();
+  },
+
   chooseImage(sourceType) {
-    if (this.submitting || this.data.submitting) return;
+    if (this.choosing || this.data.submitting || !this.sameOwner()) return;
+    this.choosing = true;
     wx.chooseMedia({
-      count: 1,
-      mediaType: ['image'],
-      sourceType: [sourceType],
+      count: 1, mediaType: ['image'], sourceType: [sourceType],
       success: (res) => {
+        if (this.disposed || !this.sameOwner()) return;
         const file = res.tempFiles && res.tempFiles[0];
         if (!file || !file.tempFilePath) return;
-        this.setData({
-          imagePath: file.tempFilePath,
-          primaryText: '开始识别',
-          cameraDenied: false,
-          errorMessage: '',
-          uploadProgress: 0
-        });
+        if (file.size > 10 * 1024 * 1024) {
+          this.setData({ imagePath: '', errorMessage: '图片超过 10 MB，请从相册选择较小的原图或分开拍摄。' });
+          return;
+        }
+        this.setData({ imagePath: file.tempFilePath, cameraDenied: false, errorMessage: '', uploadProgress: 0 });
       },
       fail: (error) => {
-        if (error.errMsg && error.errMsg.includes('cancel')) return;
+        if (this.disposed || !this.sameOwner() || /cancel/i.test(error.errMsg || '')) return;
         if (sourceType === 'camera' && /auth|authorize|permission|deny/i.test(error.errMsg || '')) {
           this.setData({ cameraDenied: true });
           return;
         }
         wx.showToast({ title: '无法获取照片，请重试', icon: 'none' });
-      }
+      },
+      complete: () => { this.choosing = false; }
     });
+  },
+
+  preview() {
+    if (!this.sameOwner() || this.data.submitting) return;
+    if (this.data.imagePath) wx.previewImage({ urls: [this.data.imagePath] });
+    else this.takePhoto();
   },
 
   onRecognitionHintInput(event) {
-    if (this.submitting || this.data.submitting) return;
-    this.setData({ recognitionHint: event.detail.value });
+    if (this.data.submitting || !this.sameOwner()) return;
+    this.setData({ recognitionHint: event.detail.value, remember: !!this.explicitRemember });
     this.recognitionHintEdited = true;
   },
 
+  toggleRemember(event) {
+    if (this.data.submitting || !this.sameOwner()) return;
+    this.explicitRemember = event.detail.value;
+    this.setData({ remember: event.detail.value });
+  },
+
   async createTask(imagePath) {
-    if (this.submitting || this.data.submitting || this.data.recognitionHintLoading) return;
-    this.submitting = true;
-    this.uploadCancelled = false;
+    if (this.data.submitting || this.data.recognitionHintLoading || !this.sameOwner()) return;
     this.uploadTask = null;
-    const recognitionHint = String(this.data.recognitionHint || '').trim();
-    this.setData({
-      submitting: true,
-      primaryText: '正在创建…',
-      primaryDisabledClass: 'disabled',
-      errorMessage: '',
-      uploadProgress: 0
-    });
+    const attempt = (this.attempt || 0) + 1;
+    this.attempt = attempt;
+    const cancelled = () => this.disposed || attempt !== this.attempt;
+    this.setData({ submitting: true, errorMessage: '', uploadProgress: 0 });
     try {
-      await billService.createOcrTask(imagePath, {
-        recognitionHint,
-        onProgress: (progress) => {
-          if (!this.submitting || this.uploadCancelled) return;
-          this.setData({ uploadProgress: Math.max(0, Math.min(100, progress)) });
+      const task = await billService.createOcrTask(imagePath, {
+        owner: this.owner, cancelled, remember: this.data.remember,
+        recognitionHint: String(this.data.recognitionHint || '').trim(),
+        onProgress: progress => {
+          if (!cancelled()) this.setData({ uploadProgress: Math.max(0, Math.min(100, progress)) });
         },
-        onTaskCreated: (task) => {
-          this.uploadTask = task;
+        onTaskCreated: request => {
+          if (cancelled()) request.abort();
+          else this.uploadTask = request;
         }
       });
-      if (this.uploadCancelled) return;
-      wx.showToast({ title: '识别任务已创建', icon: 'success' });
-      setTimeout(() => {
-        // 返回进入拍照页的任务列表，由列表 onShow 触发刷新，避免重复压入列表页。
-        wx.navigateBack({ delta: 1 });
-      }, 350);
+      if (cancelled() || !this.sameOwner()) return;
+      wx.redirectTo({ url: '/pages/ocr-review/index?id=' + encodeURIComponent(task.id),
+        fail: () => { if (!cancelled()) wx.reLaunch({ url: '/pages/ocr-tasks/index' }); } });
     } catch (error) {
-      if (this.uploadCancelled) return;
-      this.submitting = false;
-      this.setData({
-        submitting: false,
-        primaryText: imagePath ? '开始识别' : '拍摄账本',
-        primaryDisabledClass: '',
-        uploadProgress: 0,
-        errorMessage: error && error.code === 'AUTH_IDENTITY_CHANGED'
-          ? '登录账号已变化，请重新打开页面'
-          : error && error.message
-            ? error.message
-            : '上传失败，请重试或更换图片'
-      });
-      wx.showToast({ title: '创建失败，请查看页面提示', icon: 'none' });
+      if (cancelled() || !this.sameOwner()) return;
+      this.setData({ submitting: false, uploadProgress: 0, errorMessage: uploadFailure(error) });
     } finally {
-      if (!this.uploadCancelled) this.uploadTask = null;
+      if (!cancelled()) this.uploadTask = null;
     }
   },
 
   primaryAction() {
-    if (this.data.imagePath) this.createTask(this.data.imagePath);
-    else this.takePhoto();
+    if (this.data.imagePath) return this.createTask(this.data.imagePath);
+    this.takePhoto();
   },
 
   takePhoto() {
@@ -124,39 +134,24 @@ Page(withSystemLayout({
     this.chooseImage('album');
   },
 
-  secondaryAction() {
-    if (this.data.submitting) return;
-    if (this.data.imagePath) this.takePhoto();
-    else this.chooseFromAlbum();
-  },
-
   cancelUpload() {
     if (!this.data.submitting) return;
-    this.uploadCancelled = true;
-    if (this.uploadTask && typeof this.uploadTask.abort === 'function') this.uploadTask.abort();
-    this.submitting = false;
+    this.attempt += 1;
+    if (this.uploadTask) this.uploadTask.abort();
     this.uploadTask = null;
-    this.setData({
-      submitting: false,
-      primaryText: this.data.imagePath ? '开始识别' : '拍摄账本',
-      primaryDisabledClass: '',
-      uploadProgress: 0,
-      errorMessage: '上传已取消，可以重试或更换图片'
-    });
+    this.setData({ submitting: false, uploadProgress: 0,
+      errorMessage: '已停止上传。如服务器已受理，请在识别任务中查看。' });
   },
 
   openSettings() {
-    wx.openSetting({
-      success: (result) => {
-        if (result.authSetting && result.authSetting['scope.camera']) {
-          this.setData({ cameraDenied: false });
-        }
+    wx.openSetting({ success: result => {
+      if (!this.disposed && result.authSetting && result.authSetting['scope.camera']) {
+        this.setData({ cameraDenied: false });
       }
-    });
+    } });
   },
 
   back() {
-    if (this.submitting || this.data.submitting) return;
-    safeBack();
+    if (!this.data.submitting) safeBack();
   }
 }));

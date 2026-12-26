@@ -1,5 +1,5 @@
 <view class="page home-page">
-  <app-nav title="货运账单" nav-style="{{systemLayout.navStyle || ''}}" show-back="{{false}}" />
+  <app-nav title="货运账本" nav-style="{{systemLayout.navStyle || ''}}" show-back="{{false}}" />
 
   <view class="home-controls">
     <view class="search-card {{batchMode ? 'control-disabled' : ''}}" bindtap="openSearch">
@@ -9,10 +9,7 @@
 
     <scroll-view class="quick-tools-scroll" scroll-x enhanced show-scrollbar="{{false}}">
       <view class="quick-tools">
-        <view class="quick-tool recognition-tool primary {{batchMode ? 'control-disabled' : ''}}" bindtap="goOcrTasks">
-          <image class="quick-tool-icon" src="/assets/icons/camera.svg" mode="aspectFit" /><text>识别中心</text>
-          <text wx:if="{{pendingOcr + unmergedOcr > 0}}" class="quick-badge">{{pendingOcr + unmergedOcr}}</text>
-        </view>
+        <view wx:if="{{total && !batchMode}}" class="quick-tool primary" bindtap="copyTrip">照上趟记</view>
         <button class="ui-button quick-tool export-quick-tool {{batchMode || total === 0 ? 'control-disabled' : ''}}" bindtap="exportCurrentBills" disabled="{{batchMode || loading || total === 0}}">
           <image class="quick-tool-icon" src="/assets/icons/download-blue.svg" mode="aspectFit" /><text>导出账单</text>
         </button>
@@ -27,6 +24,10 @@
     </view>
   </view>
 
+  <button wx:if="{{ocrResume && !batchMode}}" class="ui-button resume-ocr" bindtap="resumeOcr">
+    <text>继续核对{{ocrResume.count ? ' · 剩 ' + ocrResume.count + ' 笔' : '识别结果'}}</text>
+    <text>{{unmergedOcr > 1 ? '共 ' + unmergedOcr + ' 页待核对' : '查看'}} ›</text>
+  </button>
   <view class="list-meta {{batchMode ? 'batch-list-meta' : 'home-list-meta'}}">
     <block wx:if="{{initialLoading}}"><text>正在加载</text></block>
     <block wx:elif="{{loadFailed}}"><text>加载失败</text></block>
@@ -105,8 +106,16 @@
     </block>
   </view>
 
-  <view wx:if="{{!batchMode && !filterOpen && bills.length > 0}}" class="fab-group">
-    <button class="ui-button fab" bindtap="goCreate">+</button>
+  <view wx:if="{{!batchMode && !filterOpen && !paymentOpen && !deleteConfirmation}}" class="ledger-dock" style="{{systemLayout.bottomSafeStyle}}">
+    <button class="ui-button task-button" bindtap="goOcrTasks">
+      <image src="/assets/icons/history.svg" mode="aspectFit" />
+      <text wx:if="{{ocrError || pendingOcr + unmergedOcr}}" class="quick-badge">{{ocrError ? '!' : pendingOcr + unmergedOcr}}</text>
+      <text>识别任务</text>
+    </button>
+    <button class="ui-button dock-manual" bindtap="goCreate">手动记账</button>
+    <button class="ui-button dock-photo" bindtap="captureOcr">
+      <image src="/assets/icons/camera.svg" mode="aspectFit" />拍照记账
+    </button>
   </view>
 
   <view wx:if="{{batchMode}}" class="batch-bottom" style="{{systemLayout.bottomSafeStyle}}">
@@ -145,7 +154,8 @@
           <view class="payment-summary-amount"><text>已收</text><text class="mono">{{paymentBill.paidDisplay}}</text></view>
           <view class="payment-summary-due"><text>本次最多可收</text><text class="mono">{{paymentBill.outstandingDisplay}}</text></view>
         </view>
-        <view wx:if="{{paymentPending}}" class="payment-pending">上次提交结果尚未确认。以下金额和方式已锁定，请用原记录确认，避免重复登记。</view>
+        <view wx:if="{{legacyOcrPayment}}" class="payment-pending">旧版识别曾尝试收款，账本未查到这笔流水。仅在确认钱已到账且没有重复登记时，才按原金额和方式收款。</view>
+        <view wx:elif="{{paymentPending}}" class="payment-pending">上次提交结果尚未确认。以下金额和方式已锁定，请用原记录确认，避免重复登记。</view>
         <view class="payment-field-label">本次收款金额</view>
         <view class="payment-amount-field {{paymentPending ? 'locked' : ''}}"><text>¥</text><input type="digit" value="{{paymentAmount}}" placeholder="请输入收款金额" disabled="{{paymentPending || paymentSubmitting}}" bindinput="setPaymentAmount" /></view>
         <view class="payment-field-label">收款方式</view>
@@ -158,7 +168,7 @@
       <view wx:if="{{paymentError}}" class="payment-error">{{paymentError}}</view>
       <view class="payment-actions">
         <button class="ui-button payment-cancel" disabled="{{paymentSubmitting}}" bindtap="closePayment">取消</button>
-        <button class="ui-button payment-confirm" disabled="{{paymentLoading || paymentSubmitting || !paymentBill}}" bindtap="confirmPayment">{{paymentSubmitting ? '正在登记…' : paymentPending ? '确认上次收款' : '确认登记收款'}}</button>
+        <button class="ui-button payment-confirm" disabled="{{paymentLoading || paymentSubmitting || !paymentBill}}" bindtap="confirmPayment">{{paymentSubmitting ? '正在登记…' : legacyOcrPayment ? '已到账，登记收款' : paymentPending ? '确认上次收款' : '确认登记收款'}}</button>
       </view>
     </scroll-view>
   </bottom-sheet>

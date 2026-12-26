@@ -196,7 +196,7 @@ async fn grants_schema_and_http_boundaries() {
     .fetch_one(&app.db)
     .await
     .unwrap();
-    assert_eq!(version, "7");
+    assert_eq!(version, "8");
     for sql in [
         "CREATE TABLE demeter.forbidden (n int)",
         "SELECT * FROM flyway_schema_history",
@@ -204,6 +204,8 @@ async fn grants_schema_and_http_boundaries() {
         "UPDATE payments SET amount_cents=1",
         "DELETE FROM reversals",
         "TRUNCATE commands",
+        "DELETE FROM ocr_volume",
+        "UPDATE ocr_volume SET volume_id=gen_random_uuid()",
         "UPDATE accounts SET active=true",
         "UPDATE tenants SET active=true",
         "DELETE FROM bills",

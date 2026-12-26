@@ -1,128 +1,92 @@
 const billService = require('../../services/bill-service');
-const { formatTaskTime, money } = require('../../utils/format');
+const watch = require('../../services/ocr-watch');
+const { formatTaskTime } = require('../../utils/format');
+const { failureText, expired, needsReview } = require('../../utils/ocr-state');
 const { withSystemLayout, safeBack } = require('../../utils/system');
 
+function item(task) {
+  const base = { id: task.id, time: formatTaskTime(task.createdAt), status: task.status, merged: task.merged };
+  if (task.legacyReviewRequired) return { ...base, label: '待核对', info: '旧版记录，请到账本核对。' };
+  if (task.status === 'processing') return { ...base, label: '识别中', info: '可先回账本，稍后继续。' };
+  if (task.status === 'failed' && !task.merged) return {
+    ...base, label: '识别失败', info: failureText(task), retryable: task.retryable,
+    action: task.remainingCount ? '继续补录 ' + task.remainingCount + ' 笔' : ''
+  };
+  if (task.merged) return { ...base, label: '已核对', info: '已入账 ' + task.mergedBillIds.length + ' 笔 · 查看详情 ›' };
+  if (task.remainingCount === null) return { ...base, label: '待核对', action: '查看识别结果' };
+  if (!task.remainingCount) return { ...base, label: '未读到明细', action: '查看照片或补录' };
+  return { ...base, label: '待核对', info: '识别到 ' + task.count + ' 笔'
+    + (task.incomplete ? ' · 请核对末行和趟数' : ''), action: '继续核对 ' + task.remainingCount + ' 笔' };
+}
+
 Page(withSystemLayout({
-  data: {
-    tasks: [],
-    loading: true,
-    loadFailed: false,
-    retryingId: ''
-  },
+  data: { tasks: [], loading: true, loadFailed: false, notice: '', retryingId: '', waiting: 0, activeCount: 0 },
 
   onShow() {
     this.active = true;
-    this.viewedOcrTasksMarked = false;
-    this.loadSeq = (this.loadSeq || 0) + 1;
     this.loadTasks();
   },
 
   onHide() {
     this.active = false;
-    this.loadSeq = (this.loadSeq || 0) + 1;
-    clearTimeout(this.timer);
+    if (this.watcher) this.watcher.stop();
   },
 
   onUnload() {
-    this.active = false;
-    this.loadSeq = (this.loadSeq || 0) + 1;
-    clearTimeout(this.timer);
+    this.onHide();
   },
 
-  async loadTasks() {
-    if (this.loadingTasks) return;
-    this.loadingTasks = true;
-    const loadSeq = this.loadSeq || 0;
-    try {
-      const tasks = await billService.listOcrTasks();
-      if (!this.active || loadSeq !== this.loadSeq) return;
-      if (!this.viewedOcrTasksMarked) {
-        await billService.markOcrTasksViewed(tasks);
-        if (!this.active || loadSeq !== this.loadSeq) return;
-        this.viewedOcrTasksMarked = true;
+  loadTasks() {
+    if (this.watcher) this.watcher.stop();
+    this.owner = billService.currentActorId();
+    this.setData({ loading: true, loadFailed: false, tasks: [], retryingId: '', notice: '' });
+    this.watcher = watch(billService, {
+      update: tasks => {
+        this.owner = billService.currentActorId();
+        this.setData({
+          loading: false, loadFailed: false, notice: '', tasks: tasks.map(item),
+          activeCount: tasks.filter(t => t.status === 'processing').length,
+          waiting: tasks.filter(needsReview).length
+        });
+      },
+      error: failure => {
+        const changed = failure.code === 'AUTH_IDENTITY_CHANGED';
+        const tasks = changed ? [] : this.data.tasks;
+        this.setData({ loading: false, loadFailed: !tasks.length, tasks,
+          notice: changed ? '登录账号已变化，请重新加载。' : failure.statusCode === 429
+            ? '查询较频繁，稍后自动更新。' : '暂时无法获取最新进度。' });
       }
-      this.setData({
-        loading: false,
-        loadFailed: false,
-        tasks: tasks.map((task) => {
-          const previewBills = (task.bills || []).slice(0, 2).map((bill) => ({
-            ...bill,
-            amountText: money(bill.amount),
-            confidencePercent: Math.round((bill.confidence || 0) * 100),
-            confidenceLevel: bill.confidence >= 0.85 ? '高' : bill.confidence >= 0.65 ? '中' : '低',
-            confidenceClass: bill.confidence >= 0.85 ? 'high' : bill.confidence >= 0.65 ? 'mid' : 'low'
-          }));
-          return {
-            ...task,
-            timeText: formatTaskTime(task.createdAt),
-            statusText: task.status === 'processing' ? '识别中' : task.status === 'failed' ? '识别失败' : task.legacyReviewRequired ? '旧版记录待核对' : task.merged ? '已合并' : '已完成',
-            statusPrefix: task.status === 'completed' && !task.merged ? '✓ ' : '',
-            mergedClass: task.merged ? 'merged' : '',
-            isProcessing: task.status === 'processing',
-            isCompleted: task.status === 'completed',
-            isFailed: task.status === 'failed',
-            failureText: task.errorMessage || '识别失败，请检查图片后重试',
-            previewTotal: money((task.bills || []).reduce((sum, bill) => sum + Number(bill.amount || 0), 0)),
-            previewBills,
-            moreCount: Math.max((task.bills || []).length - previewBills.length, 0)
-          };
-        })
-      });
-      clearTimeout(this.timer);
-      if (this.active && tasks.some((task) => task.status === 'processing')) {
-        this.timer = setTimeout(() => this.loadTasks(), 1200);
-      }
-    } catch (error) {
-      if (!this.active || loadSeq !== this.loadSeq) return;
-      this.setData({ loading: false, loadFailed: this.data.tasks.length === 0 });
-      wx.showToast({ title: '任务加载失败', icon: 'none' });
-    } finally {
-      this.loadingTasks = false;
-      if (this.active && loadSeq !== this.loadSeq) this.loadTasks();
-    }
+    });
+    return this.watcher.start();
   },
 
   async retryTask(event) {
     const id = event.currentTarget.dataset.id;
-    if (!id || this.data.retryingId) return;
+    const task = this.data.tasks.find(t => t.id === id);
+    if (!task || !task.retryable || this.data.retryingId || !this.active) return;
+    if (this.owner !== billService.currentActorId()) return this.loadTasks();
+    const watcher = this.watcher;
     this.setData({ retryingId: id });
     try {
-      const result = await billService.retryOcrTask(id);
-      if (!result.ok) throw new Error('retry failed');
-      wx.showToast({ title: '已重新开始识别', icon: 'success' });
-      await this.loadTasks();
+      await billService.retryOcrTask(id, this.owner);
+      if (this.active && watcher === this.watcher) await this.loadTasks();
     } catch (error) {
-      wx.showToast({ title: '重试失败，请稍后再试', icon: 'none' });
+      if (!this.active || watcher !== this.watcher) return;
+      if (expired(error) || error.code === 'AUTH_IDENTITY_CHANGED') await this.loadTasks();
+      else wx.showToast({ title: '重试失败，请稍后再试', icon: 'none' });
     } finally {
-      this.setData({ retryingId: '' });
+      if (this.active && watcher === this.watcher) this.setData({ retryingId: '' });
     }
-  },
-
-  retryLoad() {
-    this.setData({ loading: true, loadFailed: false });
-    this.loadTasks();
   },
 
   review(event) {
-    const task = this.data.tasks.find((item) => item.id === event.currentTarget.dataset.id);
-    if (!task) return;
-    if (task.status === 'failed') {
-      this.retryTask(event);
-      return;
-    }
-    if (task.status === 'processing') {
-      wx.showToast({ title: '识别仍在进行，请稍后查看', icon: 'none' });
-      return;
-    }
-    if (task.merged) {
-      wx.reLaunch({ url: '/pages/home/index' });
-      return;
-    }
-    wx.navigateTo({ url: `/pages/ocr-review/index?id=${task.id}` });
+    if (this.owner !== billService.currentActorId()) return this.loadTasks();
+    const id = event.currentTarget.dataset.id;
+    if (!this.data.retryingId) wx.navigateTo({ url: '/pages/ocr-review/index?id=' + encodeURIComponent(id) });
   },
 
   newCapture() {
-    wx.navigateTo({ url: '/pages/ocr-camera/index' });
+    wx.navigateTo({ url: '/pages/ocr-camera/index?capture=1' });
   },
 
   back() {

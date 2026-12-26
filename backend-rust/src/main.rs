@@ -25,7 +25,17 @@ struct Health {
     kind: Kind,
 }
 async fn readiness(State(state): State<Health>) -> (StatusCode, Json<Value>) {
-    if db::ready(&state.pool, state.kind).await.is_ok() && state.storage.probe().is_ok() {
+    let requires_volume = matches!(state.kind, Kind::Worker | Kind::Maintenance);
+    health(
+        db::ready(&state.pool, state.kind).await.is_ok()
+            && (!requires_volume || state.storage.probe().is_ok()),
+    )
+}
+async fn ocr_readiness(State(state): State<Health>) -> (StatusCode, Json<Value>) {
+    health(db::ready(&state.pool, state.kind).await.is_ok() && state.storage.probe().is_ok())
+}
+fn health(ready: bool) -> (StatusCode, Json<Value>) {
+    if ready {
         (StatusCode::OK, Json(json!({"status":"UP"})))
     } else {
         (
@@ -39,13 +49,22 @@ async fn readiness(State(state): State<Health>) -> (StatusCode, Json<Value>) {
 async fn main() -> Result<(), &'static str> {
     let cfg = config::Config::load()?;
     let kind = cfg.role.kind();
-    let storage = Storage::open(cfg.root).map_err(|_| "OCR volume unavailable or not private")?;
     let pool = db::connect(cfg.database, kind)
         .await
         .map_err(|_| "database unreachable, incompatible schema or unsafe runtime privileges")?;
+    let id: String = sqlx::query_scalar("SELECT volume_id::text FROM ocr_volume")
+        .fetch_one(&pool)
+        .await
+        .map_err(|_| "OCR volume not registered")?;
+    let storage = Storage::open(
+        cfg.root,
+        id.parse().map_err(|_| "invalid OCR volume registration")?,
+    )
+    .map_err(|_| "OCR volume missing, mismatched or not private")?;
     let management = Router::new()
         .route("/health", get(async || Json(json!({"status":"UP"}))))
         .route("/ready", get(readiness))
+        .route("/ready/ocr", get(ocr_readiness))
         .layer(axum::middleware::from_fn_with_state(cfg.probe_key, protect))
         .with_state(Health {
             pool: pool.clone(),

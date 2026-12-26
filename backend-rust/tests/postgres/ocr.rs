@@ -178,7 +178,11 @@ async fn workers_skip_locks_fence_late_results_and_isolate_memory() {
     let (body, call) = next(&mut rx).await;
     let memory = body["messages"][1]["content"][0]["text"].as_str().unwrap();
     assert!(
-        memory.contains("private-b")
+        !memory.contains("private-b")
+            && body["messages"][1]["content"][1]["text"]
+                .as_str()
+                .unwrap()
+                .ends_with("private-b")
             && !memory.contains("private-a")
             && !memory.contains("测试车队")
     );
@@ -227,7 +231,7 @@ async fn workers_skip_locks_fence_late_results_and_isolate_memory() {
     );
     assert_eq!(wait_status(&app, &a, x, "succeeded").await, done);
     let n: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM audit_events WHERE request_id=$1 AND action='OCR_TASK_SUCCEEDED'",
+        "SELECT count(*) FROM audit_events WHERE request_id=$1 AND action='OCR_TASK_SUCCEEDED' AND details->>'task'=$1 AND details->>'billCount'='2'",
     )
     .bind(x)
     .fetch_one(&app.db)
@@ -235,4 +239,247 @@ async fn workers_skip_locks_fence_late_results_and_isolate_memory() {
     .unwrap();
     assert_eq!(n, 1);
     server.abort();
+}
+#[tokio::test]
+#[ignore = "requires scripts/sandbox.sh test"]
+async fn review_links_by_position_and_protects_originals() {
+    let app = Server::new().await;
+    let a = app.token("review-a").await;
+    let b = app.token("review-b").await;
+    let task = send(upload(&app, &a, "paper", "", false), 202).await;
+    let id = task["id"].as_str().unwrap();
+    let image = format!("/ocr/tasks/{id}/image");
+    let detail = format!("/ocr/tasks/{id}?review=true");
+    send(app.get(&b, &image), 404).await;
+    send(app.get(&b, &detail), 404).await;
+    send(app.get("expired", &image), 401).await;
+    let pic = app
+        .get(&a, &image)
+        .header("Accept", "image/*")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(pic.headers()["content-type"], "image/png");
+    assert_eq!(pic.headers()["cache-control"], "no-store");
+    assert!(pic.bytes().await.unwrap().starts_with(b"\x89PNG"));
+    sqlx::query(
+        "UPDATE ocr_tasks SET status='succeeded', completed_at=now(),result=$2 WHERE public_id=$1",
+    )
+    .bind(id)
+    .bind(json!({"bills":[{"status":"paid"},{"status":"partially_paid"}]}))
+    .execute(&app.db)
+    .await
+    .unwrap();
+    let first = app.create(&a, &format!("ocr-merge-{id}-2")).await;
+    app.create(&b, &format!("ocr-merge-{id}-1")).await;
+    let fresh = send(app.get(&a, &detail), 200).await;
+    assert_eq!(fresh["result"]["bills"][0]["status"], "unpaid");
+    assert_eq!(fresh["review"]["candidateCount"], 2);
+    assert_eq!(
+        fresh["review"]["booked"],
+        json!([{"index":1,"billId":first,"deleted":false}])
+    );
+    assert_eq!(fresh["review"]["retained"], true);
+    let extra = app.create(&a, &format!("ocr-merge-{id}-extra-row-1")).await;
+    app.create(&a, &format!("ocr-merge-{id}-0")).await;
+    app.create(&a, &format!("ocr-merge-{id}-3")).await;
+    app.create(&a, &format!("ocr-merge-{id}-02")).await;
+    app.create(&a, &format!("ocr-merge-{id}xextra-unrelated"))
+        .await;
+    app.create(&b, &format!("ocr-merge-{id}-extra-row-2")).await;
+    let check = send(app.get(&a, &detail), 200).await;
+    assert_eq!(
+        check["review"]["booked"],
+        json!([
+            {"index":1,"billId":first,"deleted":false},
+            {"manualId":"extra-row-1","billId":extra,"deleted":false}
+        ])
+    );
+    let pay = send(
+        app.payment(&a, first, &format!("ocr-payment-{id}-2"), "100"),
+        201,
+    )
+    .await;
+    let list = "/ocr/tasks?page=%200&size=1&size=7&status=SUCCEEDED&status=FAILED&review=true";
+    let page = send(app.get(&a, list), 200).await;
+    assert_eq!(page["size"], 1);
+    assert!(page["content"][0].get("result").is_none());
+    assert_eq!(page["content"][0]["review"]["candidateCount"], 2);
+    assert_eq!(
+        page["content"][0]["review"]["booked"][0]["payment"],
+        "active"
+    );
+    let path = format!("/bills/{first}/payments/{}/reversal", pay["id"]);
+    send(
+        app.post(&a, &path, "review-reverse", &json!({"reason":"合成冲正"})),
+        200,
+    )
+    .await;
+    assert_eq!(
+        send(app.get(&a, &detail), 200).await["review"]["booked"][0]["payment"],
+        "reversed"
+    );
+    sqlx::query("UPDATE ocr_tasks SET digest=sha256('corrupt'::bytea) WHERE public_id=$1")
+        .bind(id)
+        .execute(&app.db)
+        .await
+        .unwrap();
+    assert_eq!(
+        send(app.get(&a, &image), 503).await["code"],
+        "OCR_STORAGE_UNAVAILABLE"
+    );
+    sqlx::query("UPDATE ocr_tasks SET completed_at=now()-interval '31 days',storage_deleted_at=now(),cleanup_started_at=now() WHERE public_id=$1")
+      .bind(id).execute(&app.db).await.unwrap();
+    send(app.get(&a, &image), 404).await;
+    assert_eq!(
+        send(app.get(&a, &detail), 200).await["review"]["retained"],
+        false
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires scripts/sandbox.sh test"]
+async fn wrong_volume_blocks_storage_but_keeps_ledger_online() {
+    let app = Server::new().await;
+    let t = app.token("wrong-volume").await;
+    let root = std::path::PathBuf::from(env::var("DEMETER_OCR_ROOT").unwrap());
+    let marker = root.join(".demeter-volume");
+    let original = std::fs::read(&marker).unwrap();
+    let count = images();
+    std::fs::write(&marker, format!("{}\n", uuid::Uuid::new_v4())).unwrap();
+    let upload_status = upload(&app, &t, "no-volume", "", false)
+        .send()
+        .await
+        .unwrap();
+    let ledger = app.get(&t, "/bills").send().await.unwrap();
+    let health = |path: &str| app.client.get(format!("{}{path}", app.management)).send();
+    let ready = health("/ready").await.unwrap();
+    let ocr = health("/ready/ocr").await.unwrap();
+    let mut blocked = Vec::new();
+    for role in ["api", "worker", "maintenance"] {
+        let key = if role == "api" {
+            "DEMETER_DATABASE_URL".to_owned()
+        } else {
+            format!("DEMETER_TEST_{}", role.to_uppercase())
+        };
+        let mut child = Command::new(env!("CARGO_BIN_EXE_demeter"));
+        child
+            .env_clear()
+            .env("DEMETER_DATABASE_URL", env::var(key).unwrap())
+            .env("DEMETER_OCR_ROOT", &root)
+            .env("DEMETER_MANAGEMENT", "127.0.0.1:31917")
+            .env("DEMETER_ENV", "development")
+            .env("DEMETER_ROLE", role)
+            .stderr(Stdio::piped());
+        if role == "api" {
+            child.env("DEMETER_WECHAT", "fake");
+        } else if role == "worker" {
+            child
+                .env("DEMETER_OCR_PROVIDER", "local")
+                .env("DEMETER_TEST_PORT", "31313");
+        }
+        let mut proc = Process(child.spawn().unwrap());
+        let status = timeout(Duration::from_secs(3), async {
+            loop {
+                if let Some(exit) = proc.0.try_wait().unwrap() {
+                    return exit;
+                }
+                sleep(Duration::from_millis(30)).await;
+            }
+        })
+        .await;
+        if status.is_ok_and(|exit| !exit.success()) {
+            use std::io::Read;
+            let mut err = String::new();
+            proc.0
+                .stderr
+                .take()
+                .unwrap()
+                .read_to_string(&mut err)
+                .unwrap();
+            if err.contains("OCR volume missing, mismatched") {
+                blocked.push(role);
+            }
+        }
+    }
+    std::fs::write(marker, original).unwrap();
+    assert_eq!(ready.status(), 200);
+    assert_eq!(ocr.status(), 503);
+    assert_eq!(health("/ready/ocr").await.unwrap().status(), 200);
+    assert_eq!(ledger.status(), 200);
+    assert_eq!(
+        read(upload_status, 503).await["code"],
+        "OCR_STORAGE_UNAVAILABLE"
+    );
+    assert_eq!(count, images());
+    assert_eq!(blocked, ["api", "worker", "maintenance"]);
+}
+
+#[tokio::test]
+#[ignore = "requires scripts/sandbox.sh test"]
+async fn reject_expired_upload_before_reading_body() {
+    let app = Server::new().await;
+    let url = reqwest::Url::parse(&app.base).unwrap();
+    let response=tokio::task::spawn_blocking(move||{
+        use std::io::{Read,Write};
+        let mut socket=std::net::TcpStream::connect(("127.0.0.1",url.port().unwrap())).unwrap();
+        socket.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        socket.write_all(b"POST /api/v1/ocr/tasks HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer stale\r\nContent-Type: multipart/form-data; boundary=b\r\nContent-Length: 5000\r\n\r\n--b\r\n").unwrap();
+        let mut text=String::new();
+        socket.read_to_string(&mut text).unwrap();
+        text
+    }).await.unwrap();
+    assert!(response.starts_with("HTTP/1.1 401"));
+    assert!(response.contains("UNAUTHORIZED"));
+}
+
+#[tokio::test]
+#[ignore = "requires scripts/sandbox.sh test"]
+async fn compatible_multipart_and_scalar_query_binding_reject_incomplete_images() {
+    let app = Server::new().await;
+    let t = app.token("multipart").await;
+    let initial = images();
+    let png = STANDARD.decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=").unwrap();
+    let form = |bytes: &[u8], parts: usize| {
+        let mut body = Vec::new();
+        for _ in 0..parts {
+            body.extend(b"--mixed\r\nContent-Disposition: form-data; name=\"image\"\r\nContent-Type: Image/PNG\r\n\r\n");
+            body.extend_from_slice(bytes);
+            body.extend(b"\r\n");
+        }
+        body.extend(b"--mixed\r\nContent-Disposition: form-data; name=\"clientVersion\"\r\n\r\nignored\r\n--mixed--\r\n");
+        app.client
+            .post(format!("{}/ocr/tasks", app.base))
+            .bearer_auth(&t)
+            .header("Content-Type", "Multipart/Form-Data; boundary=mixed")
+            .header("Idempotency-Key", "mixed-upload")
+            .body(body)
+    };
+    send(form(&png[..24], 1), 400).await;
+    send(form(&png, 2), 400).await;
+    send(form(&png, 0), 400).await;
+    assert_eq!(images(), initial);
+    let task = send(form(&png, 1), 202).await;
+    assert_eq!(task["originalFilename"], "ocr-image");
+    assert_eq!(task["contentType"], "image/png");
+    assert_eq!(images(), initial + 1);
+    let list = send(
+        app.get(
+            &t,
+            "/ocr/tasks?page=%200&size=1&size=2&status=PENDING&status=FAILED&review=true",
+        ),
+        200,
+    )
+    .await;
+    assert_eq!(list["size"], 1);
+    assert_eq!(list["totalElements"], 1);
+    assert_eq!(list["content"][0]["id"], task["id"]);
+    assert_eq!(list["content"][0]["review"]["candidateCount"], 0);
+    send(app.get(&t, "/ocr/tasks?unknown=ALL"), 400).await;
+    send(app.get(&t, "/ocr/tasks?review=invalid"), 400).await;
+    sqlx::query("UPDATE ocr_tasks SET status='failed',completed_at=now() WHERE public_id=$1")
+        .bind(task["id"].as_str().unwrap())
+        .execute(&app.db)
+        .await
+        .unwrap();
 }

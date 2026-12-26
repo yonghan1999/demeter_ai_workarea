@@ -103,10 +103,11 @@ Page(withSystemLayout({
     this.pendingCommand = null;
     this.conflictDraft = null;
     const mode = options.mode === 'edit' && options.id ? 'edit' : 'create';
+    this.copyId = mode === 'create' && /^[1-9][0-9]*$/.test(options.copyId) ? options.copyId : '';
     this.setData({
       mode,
       id: options.id || '',
-      ready: mode === 'create',
+      ready: mode === 'create' && !this.copyId,
       loading: false,
       loadFailed: false,
       errorSummary: '',
@@ -141,10 +142,14 @@ Page(withSystemLayout({
       this.setData({ ready: false, loadFailed: true, errorSummary: '无法确认上次保存结果，请检查登录状态后重试' });
       return;
     }
-    if (mode === 'edit' && options.id) {
+    if (this.copyId && this.pendingCommand) {
+      this.copyId = '';
+      this.setData({ ready: true });
+    }
+    if (mode === 'edit' || this.copyId) {
       this.setData({ ready: false, loading: true, loadFailed: false });
       try {
-        const bill = await billService.getBill(options.id);
+        const bill = await billService.getBill(this.copyId || options.id);
         if (loadSeq !== this.formLoadSeq) return;
         if (this.openedActor !== billService.currentActorId()) {
           this.setData({ loading: false, loadFailed: true, errorSummary: '登录账号已变化，请重新打开页面' });
@@ -156,7 +161,15 @@ Page(withSystemLayout({
           setTimeout(() => safeBack(), 500);
           return;
         }
-        await this.applyLoadedBill(bill);
+        if (this.copyId) {
+          const { shipper, from, to, vehicleCargo } = formFromBill(bill);
+          const form = { shipper, from, to, vehicleCargo, date: '', amount: '', status: 'unpaid' };
+          this.initialForm = JSON.stringify(form);
+          this.setData({ form, ready: true, loading: false, title: '照这趟再记',
+            billCodeDisplay: '已带入托运人、路线和车型，请填写本趟运费和日期' });
+        } else {
+          await this.applyLoadedBill(bill);
+        }
       } catch (error) {
         if (loadSeq !== this.formLoadSeq) return;
         wx.showToast({ title: '账单加载失败', icon: 'none' });
@@ -168,7 +181,12 @@ Page(withSystemLayout({
   },
 
   async retryLoad() {
-    return this.onLoad({ mode: this.data.mode, id: this.data.id });
+    return this.onLoad({ mode: this.data.mode, id: this.data.id, copyId: this.copyId });
+  },
+
+  copyTrip() {
+    if (!this.data.ready || this.data.submitting || this.pendingCommand || !this.hasOriginalActor()) return;
+    wx.navigateTo({ url: '/pages/bill-form/index?mode=create&copyId=' + this.data.id });
   },
 
   async applyLoadedBill(bill, options = {}) {

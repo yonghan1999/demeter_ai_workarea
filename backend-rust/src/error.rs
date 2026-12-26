@@ -30,6 +30,8 @@ pub enum Error {
     Contention,
     DataConflict,
     Timeout,
+    UploadTimeout,
+    OcrStorage,
     Limited(u64),
     Internal,
 }

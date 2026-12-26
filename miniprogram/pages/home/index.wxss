@@ -2,7 +2,7 @@
   width: 100%;
   max-width: 100vw;
   overflow-x: hidden;
-  padding-bottom: 220rpx;
+  padding-bottom: calc(220rpx + env(safe-area-inset-bottom));
   background: #edf0f6;
 }
 
@@ -163,11 +163,6 @@
   color: #ffffff;
   font-size: 17rpx;
   font-weight: 800;
-}
-
-.recognition-tool .quick-badge {
-  top: -8rpx;
-  right: -6rpx;
 }
 
 .filter-badge {
@@ -685,36 +680,6 @@
 .ui-button.payment-confirm { background: #174fc4; color: #ffffff; }
 .ui-button.payment-confirm[disabled] { background: #b9c8e7; color: #ffffff; }
 
-.fab-group {
-  position: fixed;
-  right: 32rpx;
-  bottom: env(safe-area-inset-bottom);
-  z-index: 60;
-  width: 112rpx;
-  height: 112rpx;
-}
-
-.ui-button.fab {
-  position: absolute;
-  right: 0;
-  bottom: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 112rpx;
-  min-width: 112rpx;
-  max-width: 112rpx;
-  height: 112rpx;
-  min-height: 112rpx;
-  max-height: 112rpx;
-  border-radius: 12rpx;
-  background: #174fc4;
-  color: #ffffff;
-  font-size: 56rpx;
-  line-height: 1;
-  box-shadow: 0 16rpx 30rpx rgba(23, 79, 196, 0.26);
-}
-
 .filter-overlay {
   position: fixed;
   inset: 0;
@@ -1012,4 +977,66 @@
   width: 32rpx;
   height: 32rpx;
   filter: brightness(0) invert(1);
+}
+
+.ledger-dock {
+  display: flex;
+  align-items: center;
+  gap: 18rpx;
+  position: fixed;
+  z-index: 38;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  background: #fff;
+  padding: 20rpx 40rpx calc(24rpx + env(safe-area-inset-bottom));
+  border-top: 1rpx solid #dfe6f0;
+}
+
+.ui-button.task-button {
+  position: relative;
+  display: flex;
+  width: 128rpx;
+  height: 100rpx;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  font-size: 24rpx;
+  gap: 8rpx;
+}
+
+.task-button .quick-badge { top: 0; right: 16rpx; }
+.ledger-dock image { width: 40rpx; height: 40rpx; }
+.ui-button.dock-manual, .ui-button.dock-photo {
+  flex: 1;
+  color: #244fe5;
+  background: #eaf0ff;
+  line-height: 100rpx;
+  font-size: 31rpx;
+  font-weight: 700;
+  border-radius: 28rpx;
+}
+
+.ui-button.dock-photo {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12rpx;
+  flex: 1.25;
+  color: white;
+  background: #244fe5;
+}
+
+.ui-button.resume-ocr {
+  display: flex;
+  width: calc(100% - 64rpx);
+  gap: 16rpx;
+  margin: 16rpx 32rpx 0;
+  padding: 0 26rpx;
+  justify-content: space-between;
+  line-height: 88rpx;
+  border-radius: 24rpx;
+  font-size: 28rpx;
+  color: #1248ce;
+  background: #e5edff;
 }

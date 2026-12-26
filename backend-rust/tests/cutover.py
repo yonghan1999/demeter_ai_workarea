@@ -13,9 +13,9 @@ def digest(label):
 
 
 rows = [
-    ["source", 4, "BILL", "demo", 42, 0, 10000, digest("create"), 3, 3001, "PARTIALLY_PAID", 0,
+    ["source", 4, "BILL", "demo", 42, 0, 10000, digest("ocr-merge-02d404ee-7f3c-4d12-b3e1-c397cb123456-1"), 3, 3001, "PARTIALLY_PAID", 0,
      "TR-20250101-153", "2025-01-01", None],
-    ["source", 4, "PAYMENT", "demo", 42, 31, 3001, digest("p1"), None, None, "cash", None, None, None, None],
+    ["source", 4, "PAYMENT", "demo", 42, 31, 3001, digest("ocr-payment-02d404ee-7f3c-4d12-b3e1-c397cb123456-1"), None, None, "cash", None, None, None, None],
     ["source", 4, "PAYMENT", "demo", 42, 32, 4000, digest("p2"), None, None, "other", None, None, None, None],
     ["source", 4, "REVERSAL", "demo", 42, 32, 4000, digest("r2"), None, None, None, None, None, None, None],
 ]
@@ -36,7 +36,7 @@ with tempfile.TemporaryDirectory(dir="target") as folder:
         run = subprocess.run([sys.executable, "ops/verify-cutover.py", source, target], capture_output=True)
         assert run.returncode == (0 if success else 1), run.stderr
         if not success:
-            assert run.stderr.startswith(b"BLOCK") and digest("p1").encode() not in run.stderr
+            assert run.stderr.startswith(b"BLOCK") and digest("ocr-payment-02d404ee-7f3c-4d12-b3e1-c397cb123456-1").encode() not in run.stderr
 
     check(actual, True)
     check(actual[:-1])

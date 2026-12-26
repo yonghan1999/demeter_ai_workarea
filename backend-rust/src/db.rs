@@ -37,7 +37,7 @@ pub async fn ready(pool: &PgPool, kind: Kind) -> Result<()> {
     Ok(())
 }
 
-const REQUIRED_SCHEMA: i32 = 7;
+const REQUIRED_SCHEMA: i32 = 8;
 
 async fn check_database(pool: &PgPool, kind: Kind) -> Result<()> {
     let group = match kind {
@@ -71,6 +71,9 @@ async fn check_database(pool: &PgPool, kind: Kind) -> Result<()> {
           AND NOT EXISTS (
               SELECT FROM unnest(ARRAY['payments','reversals','audit_events','commands']) t
               WHERE has_any_column_privilege(t,'UPDATE'))
+          AND has_table_privilege('ocr_volume','SELECT')
+          AND NOT has_any_column_privilege('ocr_volume','INSERT,UPDATE')
+          AND NOT has_table_privilege('ocr_volume','DELETE,TRUNCATE')
           AND has_column_privilege('ocr_tasks','id','SELECT')
           AND NOT has_table_privilege('ocr_tasks','DELETE,TRUNCATE')",
     ).bind(group).fetch_one(pool).await?;

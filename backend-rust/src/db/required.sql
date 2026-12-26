@@ -27,7 +27,7 @@ WITH required(group_name,rel,access,fields) AS (VALUES
     ('demeter_admin','payments','SELECT','id,tenant_id,bill_id,amount_cents,method,paid_at,reference_no,note,created_at'),
     ('demeter_admin','reversals','INSERT','tenant_id,bill_id,payment_id,reason,created_by'),
     ('demeter_admin','audit_events','INSERT','tenant_id,actor_kind,action,resource_id,request_id,details'),
-    ('demeter_admin','ocr_tasks','SELECT','id,public_id,tenant_id,status,error_code,created_at,updated_at,attempt_count,max_attempts,cleanup_started_at,version,error_message,next_attempt_at'),
+    ('demeter_admin','ocr_tasks','SELECT','id,public_id,tenant_id,status,error_code,created_at,updated_at,attempt_count,max_attempts,cleanup_started_at,version,error_message,next_attempt_at,completed_at'),
     ('demeter_admin','ocr_tasks','UPDATE','status,attempt_count,next_attempt_at,started_at,completed_at,error_code,error_message,updated_at,version'),
 
     ('demeter_worker','bills','SELECT','tenant_id,shipper,origin,destination,vehicle_cargo,updated_at,id,deleted_at'),
@@ -41,7 +41,7 @@ WITH required(group_name,rel,access,fields) AS (VALUES
     ('demeter_maintenance','bills','SELECT','tenant_id,id,amount_cents'),
     ('demeter_maintenance','payments','SELECT','tenant_id,id,bill_id,amount_cents'),
     ('demeter_maintenance','reversals','SELECT','tenant_id,bill_id,payment_id'),
-    ('demeter_maintenance','ocr_tasks','SELECT','id,tenant_id,public_id,completed_at,storage_deleted_at,cleanup_started_at,status,created_at'),
+    ('demeter_maintenance','ocr_tasks','SELECT','id,tenant_id,public_id,completed_at,storage_deleted_at,cleanup_started_at,status,created_at,next_attempt_at,lease_until'),
     ('demeter_maintenance','ocr_tasks','UPDATE','cleanup_started_at,storage_deleted_at,updated_at')
 ), tables(group_name,access,relations) AS (VALUES
     ('demeter_app','SELECT','tenants,accounts,bill_sequences,sessions,bills,payments,reversals,commands,ocr_tasks,ocr_retries'),

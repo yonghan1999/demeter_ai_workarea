@@ -26,6 +26,7 @@
     </view>
     <button class="ui-button form-recovery-button" wx:if="{{recoveredCreate}}" disabled="{{submitting}}" bindtap="startAnotherBill">开始另一笔账单</button>
     <view class="bill-code mono">{{billCodeDisplay}}</view>
+    <button class="ui-button form-recovery-button" wx:if="{{mode === 'edit' && !pendingSave && !saveConflict}}" disabled="{{submitting}}" bindtap="copyTrip">照这趟再记</button>
 
     <view class="form-card amount-card {{errors.amount ? 'field-error-card' : ''}}" bindtap="focusAmount">
       <view class="form-label">账单金额</view>

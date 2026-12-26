@@ -1,0 +1,107 @@
+<bottom-sheet wx:if="{{editor && !imagePath}}" visible="{{true}}" title="{{editor.title}}"
+  subtitle="{{editor.manual ? '手工补录' : '识别第 ' + editor.position + ' 笔'}}{{editor.score ? '  ·  识别参考 ' + editor.score : ''}}"
+  safe-style="{{systemLayout.bottomSafeStyle}}" bind:close="closeEditor">
+  <scroll-view scroll-y class="editor-scroll">
+    <view class="edit-content">
+      <view class="spread">
+        <view class="heading trim">{{editor.shipper || '待补托运人'}}</view>
+        <button class="ui-button link" disabled="{{!task.retained || imageLoading}}" bindtap="original">{{task.retained ? '看原单 ›' : '原图不可用'}}</button>
+      </view>
+      <view wx:if="{{editor.pending}}" class="notice">上次提交结果未知。请核对首次内容，继续入账只会确认同一笔。</view>
+      <view wx:elif="{{editor.issues}}" class="warn">{{editor.issues}}</view>
+      <view wx:if="{{editor.match}}" class="comparison">
+        <view class="spread">
+          <button class="ui-button link trim" data-id="{{editor.match.id}}" bindtap="openBill">账本已有 · {{editor.match.code || editor.match.shipper}} ›</button>
+          <text class="amount">{{editor.match.amountText}}</text>
+        </view>
+        <view>{{editor.match.shipper}}　{{editor.match.date}}</view>
+        <view>{{editor.match.route}}　{{editor.match.vehicleCargo}}</view>
+        <view class="spread balances">
+          <text class="paid">已收 {{editor.match.paidText}}</text>
+          <text class="warn">待收 {{editor.match.dueText}}</text>
+        </view>
+      </view>
+      <view wx:if="{{editor.sameRows}}" class="comparison">
+        <view class="warn">同页第 {{editor.sameRows}} 笔也有相同记录</view>
+        <view wx:for="{{editor.peers}}" wx:key="id" class="peer">
+          <view class="spread"><text>第 {{item.position}} 笔 · {{item.shipper}}</text><text>{{item.amountText}}</text></view>
+          <view>{{item.date}}　{{item.from}} → {{item.to}}　{{item.vehicleCargo}}</view>
+        </view>
+      </view>
+      <view wx:if="{{editor.needsDecision}}" class="hint">同一笔可跳过。另跑一趟将新记为未收，原账单和收款都会保留。</view>
+      <view class="form-field {{editor.validationErrors.amount ? 'invalid' : ''}}">
+        <text>运费（元）</text>
+        <input class="fare" type="digit" value="{{editor.amount}}" placeholder="请对照原单填写" maxlength="14" adjust-position
+          disabled="{{editor.pending}}" data-id="{{editor.id}}" data-field="amount" bindinput="setField" />
+      </view>
+      <view class="form-field {{editor.validationErrors.shipper ? 'invalid' : ''}}">
+        <text>托运人</text>
+        <input value="{{editor.shipper}}" placeholder="填写托运人" maxlength="120" disabled="{{editor.pending}}"
+          data-id="{{editor.id}}" data-field="shipper" bindinput="setField" />
+      </view>
+      <view class="form-field {{editor.validationErrors.date ? 'invalid' : ''}}">
+        <text>运输日期</text>
+        <picker mode="date" value="{{editor.date}}" disabled="{{editor.pending}}" data-id="{{editor.id}}" bindchange="setDate">{{editor.date || '选择日期'}} ›</picker>
+      </view>
+      <view class="form-field {{editor.validationErrors.from ? 'invalid' : ''}}">
+        <text>始发地</text>
+        <input value="{{editor.from}}" placeholder="从哪里出发" maxlength="64" disabled="{{editor.pending}}"
+          data-id="{{editor.id}}" data-field="from" bindinput="setField" />
+      </view>
+      <view class="form-field {{editor.validationErrors.to ? 'invalid' : ''}}">
+        <text>目的地</text>
+        <input value="{{editor.to}}" placeholder="送到哪里" maxlength="64" disabled="{{editor.pending}}"
+          data-id="{{editor.id}}" data-field="to" bindinput="setField" />
+      </view>
+      <view class="form-field {{editor.validationErrors.vehicleCargo ? 'invalid' : ''}}">
+        <text>车型或货物</text>
+        <input value="{{editor.vehicleCargo}}" placeholder="选填" maxlength="120" disabled="{{editor.pending}}"
+          data-id="{{editor.id}}" data-field="vehicleCargo" bindinput="setField" />
+      </view>
+      <view wx:if="{{editor.validationMessage}}" class="error">{{editor.validationMessage}}</view>
+      <view class="hint">入账时不登记收款。实际到账后请在账本中单独登记。</view>
+      <button wx:if="{{!editor.pending && !editor.needsDecision}}" class="ui-button link" bindtap="skipRow">跳过这笔</button>
+    </view>
+  </scroll-view>
+  <view class="edit-footer">
+    <block wx:if="{{editor.needsDecision}}">
+      <button class="ui-button action" bindtap="skipRow">同一笔，不再记</button>
+      <button class="ui-button action light" data-choice="distinct" bindtap="confirmRow">另跑了一趟，选中这笔</button>
+    </block>
+    <button wx:else class="ui-button action" bindtap="confirmRow">确认并选中</button>
+    <button class="ui-button action grey" bindtap="closeEditor">稍后核对</button>
+  </view>
+</bottom-sheet>
+
+<bottom-sheet wx:if="{{dateRange}}" visible="{{true}}" title="批量填日期" subtitle="只用于本页，已入账和跳过的记录不变"
+  safe-style="{{systemLayout.bottomSafeStyle}}" bind:close="closeEditor">
+  <scroll-view scroll-y class="editor-scroll">
+    <view class="edit-content">
+      <view class="form-field"><text>从第几笔</text>
+        <input type="number" maxlength="3" data-field="start" value="{{dateRange.start}}" bindinput="changeRange" /></view>
+      <view class="form-field"><text>到第几笔</text>
+        <input type="number" maxlength="3" data-field="end" value="{{dateRange.end}}" bindinput="changeRange" /></view>
+      <view class="form-field"><text>运输日期</text>
+        <picker mode="date" data-field="date" value="{{dateRange.date}}" bindchange="changeRange">{{dateRange.date || '选择日期'}} ›</picker></view>
+      <view class="comparison">{{dateRange.preview ? '将应用到第 ' + dateRange.preview + ' 笔' : '请选择有效范围'}}</view>
+      <view class="warn" wx:if="{{dateRange.date && dateRange.changed}}">其中 {{dateRange.changed}} 笔将覆盖原日期，请核对跨日记录。</view>
+      <view class="hint">改过日期的账单需要重新核对。本次修改可撤销。</view>
+    </view>
+  </scroll-view>
+  <view class="edit-footer">
+    <button class="ui-button action" disabled="{{!dateRange.date || !dateRange.preview}}" bindtap="applyDates">应用到 {{dateRange.positions.length}} 笔</button>
+    <button class="ui-button action grey" bindtap="closeEditor">取消</button>
+  </view>
+</bottom-sheet>
+
+<view wx:if="{{imagePath}}" class="viewer" style="{{systemLayout.bottomSafeStyle}}">
+  <view class="viewer-top" style="{{systemLayout.navStyle}}">
+    <button class="ui-button close-image" bindtap="closeImage">‹ 关闭</button>
+  </view>
+  <movable-area class="photo-area" scale-area>
+    <movable-view class="photo" direction="all" scale scale-min="1" scale-max="5">
+      <image class="photo" mode="aspectFit" src="{{imagePath}}" binderror="badImage" />
+    </movable-view>
+  </movable-area>
+  <view class="caption">{{editor ? '第 ' + editor.position + ' 笔 · ' + (editor.shipper || '待核对') : '原单'}}　双指缩放查看</view>
+</view>

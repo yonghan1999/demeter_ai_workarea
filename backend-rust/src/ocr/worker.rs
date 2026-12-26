@@ -55,20 +55,8 @@ async fn memory(pool: &PgPool, tenant: &str) -> Result<String> {
             .await?;
         lines.push(format!("{name}候选: {}", values.join("、")));
     }
-    let hints: Vec<String> = sqlx::query_scalar(
-        "SELECT hint FROM ocr_tasks WHERE tenant_id=$1 ORDER BY created_at DESC,id DESC LIMIT 10",
-    )
-    .bind(tenant)
-    .fetch_all(pool)
-    .await?;
-    lines.push("该租户过去的识别说明（仅学习字段语义和版式，不是事实）".into());
-    lines.push(
-        hints
-            .into_iter()
-            .filter(|s| !s.is_empty())
-            .collect::<Vec<_>>()
-            .join("\n---\n"),
-    );
+    // A note belongs only to this upload. The client may explicitly reuse a
+    // layout; neither failed tasks nor unrelated old notes enter future prompts.
     Ok(lines.join("\n"))
 }
 
@@ -113,6 +101,10 @@ async fn complete(pool: &PgPool, job: &Claim, result: Recognition) -> Result<()>
         }
     };
     let delay = (30_i32 << job.attempt_count.saturating_sub(1)).min(900);
+    let count = value
+        .as_ref()
+        .and_then(|v| v["bills"].as_array())
+        .map(|v| v.len() as i32);
     let mut tx = db::write(pool).await?;
     sqlx::query("SELECT id FROM ocr_tasks WHERE tenant_id=$1 AND id=$2 FOR UPDATE")
         .bind(&job.tenant_id)
@@ -122,15 +114,15 @@ async fn complete(pool: &PgPool, job: &Claim, result: Recognition) -> Result<()>
     let rows=sqlx::query("UPDATE ocr_tasks SET status=$4,error_code=$5,error_message=$6,result=$7,
         version=version+1,updated_at=statement_timestamp(),lease_until=NULL,
         completed_at=CASE WHEN $4='retrying' THEN NULL ELSE statement_timestamp() END,
-        next_attempt_at=statement_timestamp()+$8::int*interval '1 second'
+        next_attempt_at=statement_timestamp()+CASE WHEN $4='retrying' THEN $8::int ELSE 0 END * interval '1 second'
         WHERE tenant_id=$1 AND id=$2 AND version=$3 AND status='processing' AND lease_until>clock_timestamp()")
         .bind(&job.tenant_id).bind(job.id).bind(job.version).bind(status).bind(code).bind(message).bind(value).bind(delay)
         .execute(&mut *tx).await?.rows_affected();
     if rows == 1 {
         sqlx::query("INSERT INTO audit_events(tenant_id,user_id,action,resource_id,request_id,details)
-            VALUES ($1,$2,$3,$4,$5,jsonb_build_object('actor','worker','attempt',$6::int,'errorCode',$7::text))")
+            VALUES ($1,$2,$3,$4,$5,jsonb_strip_nulls(jsonb_build_object('actor','worker','task',$5::text,'attempt',$6::int,'errorCode',$7::text,'billCount',$8::int)))")
             .bind(&job.tenant_id).bind(job.created_by).bind(action).bind(job.id).bind(&job.public_id)
-            .bind(job.attempt_count).bind(code).execute(&mut *tx).await?;
+            .bind(job.attempt_count).bind(code).bind(count).execute(&mut *tx).await?;
     } else {
         eprintln!("event=ocr_lease_lost")
     }
@@ -138,33 +130,87 @@ async fn complete(pool: &PgPool, job: &Claim, result: Recognition) -> Result<()>
     Ok(())
 }
 
+enum Poll {
+    Idle,
+    Completed(Option<Failure>),
+}
+
 async fn process(
     pool: &PgPool,
     storage: &Storage,
     provider: &impl HandwrittenBillOcrProvider,
-) -> Result<bool> {
+) -> Result<Poll> {
+    storage.root()?;
     let Some(job) = Chain::start(())
         .run(async |()| claim(pool).await)
         .await?
         .into_inner()
     else {
-        return Ok(false);
+        return Ok(Poll::Idle);
     };
     Chain::start(())
         .run(async |()| Ok(recognize(pool, storage, provider, &job).await))
         .await?
-        .run(async |result| complete(pool, &job, result).await)
+        .run(async |result| {
+            let failure = result.as_ref().err().copied();
+            complete(pool, &job, result).await?;
+            Ok(failure)
+        })
         .await?
-        .finish(|()| Ok(true))
+        .finish(|failure| Ok(Poll::Completed(failure)))
+}
+
+fn cooldown(streak: &mut u8, reason: Option<Failure>) -> bool {
+    *streak = if reason == Some(Failure::Retry) {
+        *streak + 1
+    } else {
+        0
+    };
+    if reason == Some(Failure::Quota) || *streak >= 3 {
+        *streak = 0;
+        return true;
+    }
+    false
 }
 
 pub async fn run(pool: &PgPool, storage: &Storage, provider: &impl HandwrittenBillOcrProvider) {
+    let mut failures = 0u8;
     loop {
         match process(pool, storage, provider).await {
-            Ok(true) => continue,
-            Ok(false) => {}
+            Ok(Poll::Completed(reason)) => {
+                if cooldown(&mut failures, reason) {
+                    eprintln!("event=ocr_provider_cooldown");
+                    sleep(Duration::from_secs(60)).await;
+                }
+                continue;
+            }
+            Ok(Poll::Idle) => {}
             Err(_) => eprintln!("event=ocr_poll_failed"),
         }
         sleep(Duration::from_secs(1)).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quota_pauses_immediately_but_only_consecutive_transient_failures_accumulate() {
+        let mut streak = 0;
+        for (reason, wait) in [
+            (Some(Failure::Quota), true),
+            (Some(Failure::Retry), false),
+            (Some(Failure::Retry), false),
+            (None, false),
+            (Some(Failure::Retry), false),
+            (Some(Failure::Document), false),
+            (Some(Failure::Retry), false),
+            (Some(Failure::Retry), false),
+            (Some(Failure::Retry), true),
+            (Some(Failure::Retry), false),
+        ] {
+            assert_eq!(cooldown(&mut streak, reason), wait);
+        }
     }
 }

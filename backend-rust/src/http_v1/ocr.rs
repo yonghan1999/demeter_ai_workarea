@@ -6,7 +6,7 @@ use crate::{
 };
 use axum::{
     Extension, Json,
-    extract::{FromRequest, Multipart, Query, Request, State},
+    extract::{FromRequest, Multipart, Request, State},
     http::StatusCode,
     response::{IntoResponse, Response},
 };
@@ -32,11 +32,16 @@ pub async fn create(
 ) -> Result<Response> {
     let key = input::key(req.headers(), "create")?;
     let content = input::header(req.headers(), "content-type").unwrap_or_default();
-    if !content.starts_with("multipart/form-data") {
+    if !content
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .eq_ignore_ascii_case("multipart/form-data")
+    {
         return Err(Error::MediaType(content.to_owned()));
     }
-    let Query(mut q) =
-        Query::<HashMap<String, String>>::try_from_uri(req.uri()).map_err(|_| Error::Malformed)?;
+    let mut q = super::bills::params(req.uri());
     let mut hint = q.remove("recognitionHint");
     let mut image = None;
     let mut form = Multipart::from_request(req, &())
@@ -58,6 +63,8 @@ pub async fn create(
             Some("recognitionHint") if hint.is_none() => {
                 hint = Some(field.text().await.map_err(|_| Error::Malformed)?)
             }
+            Some("image" | "recognitionHint") => return Err(Error::Invalid),
+            _ if field.file_name().is_none() => continue,
             _ => return Err(Error::Invalid),
         }
     }
@@ -80,16 +87,35 @@ pub async fn create(
     Ok((StatusCode::ACCEPTED, [("location", location)], Json(task)).into_response())
 }
 
+fn review(q: &mut HashMap<String, String>) -> Result<bool> {
+    match q.remove("review").as_deref() {
+        None | Some("false") => Ok(false),
+        Some("true") => Ok(true),
+        Some(value) => Err(Error::conversion("review", value)),
+    }
+}
+
 pub async fn get(
     State(app): State<App>,
     Extension(actor): Extension<Actor>,
     path: RouteId,
+    req: Request,
 ) -> Result<Json<Value>> {
-    Ok(Json(
-        ocr::get(&app.pool, &actor, task_id(path, "get")?)
-            .await?
-            .response(false),
-    ))
+    let review = review(&mut super::bills::params(req.uri()))?;
+    let task = ocr::get(&app.pool, &actor, task_id(path, "get")?).await?;
+    let mut values = ocr::review::responses(&app.pool, &actor, &[task], false, review).await?;
+    Ok(Json(values.pop().ok_or(Error::Internal)?))
+}
+
+pub async fn original(
+    State(app): State<App>,
+    Extension(actor): Extension<Actor>,
+    path: RouteId,
+) -> Result<Response> {
+    let _permit = app.uploads.try_acquire().map_err(|_| Error::Limited(1))?;
+    let (mime, bytes) =
+        ocr::review::original(&app.pool, &app.storage, &actor, task_id(path, "get")?).await?;
+    Ok(([("content-type", mime)], bytes).into_response())
 }
 
 pub async fn list(
@@ -97,8 +123,8 @@ pub async fn list(
     Extension(actor): Extension<Actor>,
     req: Request,
 ) -> Result<Json<Value>> {
-    let Query(mut q) =
-        Query::<HashMap<String, String>>::try_from_uri(req.uri()).map_err(|_| Error::Malformed)?;
+    let mut q = super::bills::params(req.uri());
+    let review = review(&mut q)?;
     let page = input::pagination(&mut q, 20)?;
     let status = q
         .remove("status")
@@ -121,7 +147,7 @@ pub async fn list(
     Ok(output::page(
         page,
         total,
-        tasks.iter().map(|task| task.response(true)).collect(),
+        ocr::review::responses(&app.pool, &actor, &tasks, true, review).await?,
     ))
 }
 

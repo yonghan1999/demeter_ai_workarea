@@ -101,7 +101,8 @@ async fn reconcile(conn: &mut PgConnection) -> Result<Report> {
             count(*) FILTER (WHERE n.paid<0 OR n.paid>b.amount_cents),
             (SELECT coalesce(sum(amount_cents),0)::text FROM payments),
             (SELECT coalesce(sum(amount_cents),0)::text FROM ledger WHERE reversed),
-            (SELECT count(*) FROM ocr_tasks WHERE status IN ('pending','retrying','processing') AND created_at<now()-interval '1 hour')
+            (SELECT count(*) FROM ocr_tasks WHERE (status IN ('pending','retrying') AND next_attempt_at<now()-interval '1 hour')
+              OR (status='processing' AND lease_until<now()-interval '1 hour'))
         FROM bills b LEFT JOIN net n ON (n.tenant_id,n.bill_id)=(b.tenant_id,b.id)"
     ).fetch_one(conn).await?;
     let cents = |s: &str| s.parse::<i128>().map_err(|_| Error::Internal);

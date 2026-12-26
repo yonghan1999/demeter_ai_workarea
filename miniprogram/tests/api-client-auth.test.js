@@ -195,3 +195,44 @@ test('a completed OCR upload is rejected if the account changed in flight', asyn
     context.restore();
   }
 });
+
+test('original photo uses a bearer header, renews once and cleans both temporary responses', async () => {
+  const context = fixture({ id: 7, tenantId: 'tenant-a' });
+  const downloads = [];
+  const removed = [];
+  try {
+    wx.getFileSystemManager = () => ({ unlink: ({ filePath }) => removed.push(filePath) });
+    wx.downloadFile = options => {
+      downloads.push(options);
+      options.success({ statusCode: downloads.length === 1 ? 401 : 200, tempFilePath: 'tmp-' + downloads.length });
+    };
+    const path = await context.api.downloadOriginal('task-1');
+    assert.equal(path, 'tmp-2');
+    assert.deepEqual(removed, ['tmp-1']);
+    assert.equal(downloads.length, 2);
+    assert.ok(downloads.every(d => d.url.endsWith('/api/v1/ocr/tasks/task-1/image') && !d.url.includes('session')));
+    assert.deepEqual(downloads.map(d => d.header.Authorization), ['Bearer old-session', 'Bearer new-session']);
+    context.api.releaseImage(path);
+    assert.deepEqual(removed, ['tmp-1', 'tmp-2']);
+  } finally {
+    context.restore();
+  }
+});
+
+test('a late photo for another tenant is never displayed and a 429 preserves the server delay', async () => {
+  const context = fixture({ id: 7, tenantId: 'tenant-a' });
+  const removed = [];
+  try {
+    wx.getFileSystemManager = () => ({ unlink: ({ filePath }) => removed.push(filePath) });
+    wx.downloadFile = ({ success }) => success({ statusCode: 429, header: { 'Retry-After': '41' }, tempFilePath: '429' });
+    await assert.rejects(context.api.downloadOriginal('task'), { statusCode: 429, retryAfter: 41 });
+    wx.downloadFile = ({ success }) => {
+      context.storage.set('demeter:auth:user', { id: 7, tenantId: 'tenant-b' });
+      success({ statusCode: 200, tempFilePath: 'late' });
+    };
+    await assert.rejects(context.api.downloadOriginal('task'), { code: 'AUTH_IDENTITY_CHANGED' });
+    assert.deepEqual(removed, ['429', 'late']);
+  } finally {
+    context.restore();
+  }
+});

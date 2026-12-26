@@ -1,31 +1,38 @@
 <view class="page tasks-page">
-  <app-nav title="识别任务" nav-style="{{systemLayout.navStyle || ''}}" bind:back="back" />
-  <view class="tasks-list">
-    <view class="tasks-section-title">最近任务</view>
-    <view wx:if="{{loading}}" class="tasks-skeleton"><view class="task-card skeleton-card"><view class="skeleton-thumb"></view><view class="skeleton-copy"><view></view><view></view><view></view></view></view></view>
-    <state-panel wx:elif="{{loadFailed}}" title="任务加载失败" subtitle="请检查网络后重试" action-text="重新加载" bind:action="retryLoad" />
+  <app-nav title="识别任务" nav-style="{{systemLayout.navStyle}}" bind:back="back" />
+  <view class="list">
+    <state-panel wx:if="{{loading}}" title="正在查找识别任务…" />
+    <state-panel wx:elif="{{loadFailed}}" title="任务加载失败" subtitle="{{notice}}" action-text="重新加载" bind:action="loadTasks" />
+    <state-panel wx:elif="{{!tasks.length}}" title="还没有识别任务" subtitle="拍摄手写账本，核对后再入账。" />
     <block wx:else>
-    <view wx:for="{{tasks}}" wx:key="id" class="task-entry task-entry-{{item.status}}">
-    <view class="task-card task-{{item.status}} {{item.isCompleted && item.bills.length === 0 ? 'task-empty-result' : ''}}" data-id="{{item.id}}" bindtap="review">
-      <view class="task-head">
-        <view class="task-image"><image src="/assets/icons/image.svg" mode="aspectFit" /></view>
-        <view class="task-head-copy"><view class="task-status {{item.status}} {{item.mergedClass}}">{{item.statusPrefix}}{{item.statusText}}</view><view class="task-time">{{item.timeText}}</view></view>
+      <view class="summary">
+        <view class="summary-title">{{waiting ? waiting + ' 个任务待核对' : activeCount ? activeCount + ' 个任务识别中' : '识别记录'}}</view>
+        <view class="summary-copy">{{activeCount && waiting ? '另有 ' + activeCount + ' 个任务正在识别' : activeCount ? '可先离开，稍后回来查看。' : waiting ? '请核对后再入账。' : '可点开查看原单与入账明细。'}}</view>
+        <image src="/assets/ocr-truck.png" mode="aspectFit" />
+        <view class="latest">{{tasks[0].time}}</view>
       </view>
-      <block wx:if="{{item.isCompleted}}">
-        <view class="task-divider"></view>
-        <view class="task-result">
-          <view class="result-summary"><view class="result-summary-copy"><view>识别到 <text class="result-count">{{item.bills.length}}</text> 笔账单</view><text class="result-total">合计 {{item.previewTotal}}</text></view><button class="ui-button view-button"><text>{{item.merged ? '查看账单' : '查看结果'}}</text><text class="view-button-arrow">›</text></button></view>
-          <view wx:for="{{item.previewBills}}" wx:key="id" class="preview-row"><text class="preview-shipper">{{item.shipper}}</text><text class="confidence {{item.confidenceClass}}">可信度{{item.confidenceLevel}} {{item.confidencePercent}}%</text><text class="preview-amount mono">{{item.amountText}}</text></view>
-          <view wx:if="{{item.moreCount > 0}}" class="more-count">+ {{item.moreCount}} 笔更多</view>
+      <view wx:if="{{notice}}" class="notice" bindtap="loadTasks">{{notice}} 点此重新加载</view>
+      <view class="spread title"><text>最近任务</text><text class="hint">按提交时间排序</text></view>
+      <view class="entry" wx:for="{{tasks}}" wx:key="id" data-id="{{item.id}}" bindtap="review">
+        <view class="spread">
+          <view class="stamp">
+            <text wx:if="{{item.merged}}" class="tick">✓</text>
+            <image wx:else src="/assets/icons/image.svg" mode="aspectFit" />
+            {{item.time}}
+          </view>
+          <text class="tag {{item.merged ? 'done' : item.status}}">{{item.label}}</text>
         </view>
-      </block>
-      <view wx:elif="{{item.isProcessing}}" class="processing"><view class="progress"><view class="progress-inner"></view></view><text>正在识别账单字段，可稍后返回查看</text></view>
-      <view wx:elif="{{item.isFailed}}" class="processing failed-processing"><text>{{item.failureText}}</text><text class="task-inline-action">点击重新识别，或拍照创建新任务</text></view>
-    </view>
-    <button class="ui-button retry-task-outside" wx:if="{{item.isFailed}}" data-id="{{item.id}}" bindtap="retryTask">{{retryingId === item.id ? '正在重试' : '重新识别'}}</button>
-    </view>
-    <state-panel wx:if="{{!loading && tasks.length === 0}}" title="还没有识别任务" subtitle="拍摄手写账本即可开始识别" />
+        <view wx:if="{{item.info}}" class="hint info">{{item.info}}</view>
+        <view wx:if="{{item.status === 'processing'}}" class="track"><view class="pulse"></view></view>
+        <button wx:if="{{item.action}}" class="ui-button action light">{{item.action}}</button>
+        <button wx:if="{{item.retryable}}" disabled="{{!!retryingId}}" class="ui-button action light" data-id="{{item.id}}" catchtap="retryTask">{{retryingId === item.id ? '提交中…' : '重新识别'}}</button>
+      </view>
     </block>
   </view>
-  <bottom-action-bar variant="tasks" safe-style="{{systemLayout.bottomSafeStyle}}"><button class="ui-button primary-button" bindtap="newCapture">拍照新建识别任务</button></bottom-action-bar>
+  <bottom-action-bar safe-style="{{systemLayout.bottomSafeStyle}}">
+    <view class="spread">
+      <button class="ui-button action grey" bindtap="back">回到账本</button>
+      <button class="ui-button action" bindtap="newCapture">{{tasks.length ? '再拍一页' : '拍照记账'}}</button>
+    </view>
+  </bottom-action-bar>
 </view>

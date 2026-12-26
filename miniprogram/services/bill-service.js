@@ -1,11 +1,6 @@
 const api = require('./api-client');
 
 const SEARCH_HISTORY_PREFIX = 'demeter:search-history:v2';
-const LEGACY_OCR_MERGED_TASKS_KEY = 'demeter:ocr:merged-tasks:v1';
-const OCR_MERGED_TASKS_PREFIX = 'demeter:ocr:merged-tasks:v2';
-const OCR_MERGE_JOURNAL_PREFIX = 'demeter:ocr:merge-journal:v1';
-const OCR_VIEWED_TASKS_PREFIX = 'demeter:ocr:viewed-tasks:v1';
-const OCR_RECOGNITION_HINT_PREFIX = 'demeter:ocr:recognition-hint:v1';
 const USER_KEY = 'demeter:auth:user';
 const PENDING_SAVE_PREFIX = 'demeter:bill:pending-save:v1';
 const BILL_DRAFT_PREFIX = 'demeter:bill:form-draft:v1';
@@ -355,6 +350,29 @@ async function deleteBills(ids) {
   return response.data;
 }
 
+// Older OCR versions could leave a frozen collection alongside the merge
+// journal. Check the linked ledger command before offering any manual action.
+async function prepareLegacyPayment(id, command, storageKey, includeBill) {
+  const match = /^ocr-payment-([a-zA-Z0-9-]+)-([1-9]\d{0,2})$/.exec(command.idempotencyKey);
+  const mismatch = () => pendingError('OCR_PAYMENT_REVIEW', '旧版收款与原单无法核对，请先查账，勿重复收款。');
+  if (!match || command.billId !== Number(id) || !command.payload) throw mismatch();
+  const task = await ocr.getOcrTask(match[1], { owner: command.owner, summary: true });
+  const link = task.booked.find(item => item.index === Number(match[2]) - 1 && item.billId === command.billId);
+  requireSameActor(command.owner);
+  const sameCommand = () => JSON.stringify(wx.getStorageSync(storageKey)) === JSON.stringify(command);
+  if (!link || link.deleted || !sameCommand()) throw mismatch();
+  if (link.payment === 'active' || link.payment === 'reversed') {
+    wx.removeStorageSync(storageKey);
+    throw pendingError('OCR_PAYMENT_REVIEW', link.payment === 'active'
+      ? '旧版收款已登记，请刷新账本核对余额。' : '原收款已冲正，没有重新收款。请刷新账本核对余额。');
+  }
+  if (link.payment || !includeBill) throw mismatch();
+  const bill = await getBill(id);
+  requireSameActor(command.owner);
+  if (!sameCommand() || !bill || Number(command.amount) > bill.outstandingAmount) throw mismatch();
+  return { command, bill, pending: true, legacyOcr: true };
+}
+
 async function preparePaymentCommand(id, idempotencyKey = '', persist = false, includeBill = false) {
   const storageKey = await actorStorageKey(PENDING_PAYMENT_PREFIX, `:${Number(id)}`);
   const owner = currentActorId();
@@ -362,6 +380,9 @@ async function preparePaymentCommand(id, idempotencyKey = '', persist = false, i
   if (pending) {
     if (pending.owner !== owner) {
       throw pendingError('AUTH_IDENTITY_CHANGED', '登录账号已变化，请切回原账号确认');
+    }
+    if (String(pending.idempotencyKey).startsWith('ocr-payment-')) {
+      return prepareLegacyPayment(id, pending, storageKey, includeBill);
     }
     return includeBill ? { command: pending, bill: null, pending: true } : pending;
   }
@@ -426,8 +447,9 @@ async function markPaid(id, commandOrKey = '') {
     throw new Error('收款命令内容无效');
   }
   wx.setStorageSync(storageKey, frozen);
+  let receipt;
   try {
-    await api.request({
+    receipt = await api.request({
       url: `/bills/${id}/payments`,
       method: 'POST',
       header: { 'Idempotency-Key': frozen.idempotencyKey },
@@ -447,6 +469,9 @@ async function markPaid(id, commandOrKey = '') {
     throw pendingError('AUTH_IDENTITY_CHANGED', '登录账号已变化，请切回原账号确认');
   }
   wx.removeStorageSync(storageKey);
+  if (receipt.data && receipt.data.status === 'reversed') {
+    throw pendingError('PAYMENT_REVERSED', '原收款已冲正，没有重新收款。请核对最新余额。');
+  }
   return bill;
 }
 
@@ -532,344 +557,11 @@ async function suggestBillKeywords(keyword) {
   return response && Array.isArray(response.data) ? response.data : [];
 }
 
-async function readMergedOcrTasks() {
-  const key = await actorStorageKey(OCR_MERGED_TASKS_PREFIX);
-  const values = wx.getStorageSync(key);
-  return Array.isArray(values) ? values : [];
-}
-
-function hasLegacyOcrMergeMarker(taskId) {
-  try {
-    const values = wx.getStorageSync(LEGACY_OCR_MERGED_TASKS_KEY);
-    return Array.isArray(values) && values.some((item) => (
-      item === taskId || (item && typeof item === 'object' && item.taskId === taskId)
-    ));
-  } catch (error) {
-    return false;
-  }
-}
-
-async function mergedOcrBillIds(taskId, actorId) {
-  const values = await readMergedOcrTasks();
-  if (actorId) requireSameActor(actorId);
-  const record = values.find((item) => item && typeof item === 'object' && item.taskId === taskId);
-  if (record) return Array.isArray(record.billIds) ? record.billIds : [];
-  return [];
-}
-
-async function saveMergedOcrTask(taskId, billIds) {
-  const key = await actorStorageKey(OCR_MERGED_TASKS_PREFIX);
-  const values = (await readMergedOcrTasks()).filter((item) => item.taskId !== taskId);
-  values.push({ taskId, billIds: [...new Set(billIds)] });
-  wx.setStorageSync(key, values.slice(-200));
-}
-
-async function readOcrMergeJournal(taskId) {
-  const key = await actorStorageKey(OCR_MERGE_JOURNAL_PREFIX, `:${taskId}`);
-  return { key, entries: wx.getStorageSync(key) || {} };
-}
-
-function ocrPaymentCommand(entry, billId, taskId, keySuffix) {
-  const amount = entry.createCommand.payload.amount;
-  return {
-    billId: Number(billId),
-    owner: entry.createCommand.owner,
-    amount,
-    idempotencyKey: `ocr-payment-${taskId}-${keySuffix}`,
-    payload: { amount, method: 'other', note: '小程序标记收款' }
-  };
-}
-
-function ocrStatus(status) {
-  const normalized = String(status || '').toLowerCase();
-  if (normalized === 'succeeded') return 'completed';
-  if (normalized === 'failed') return 'failed';
-  return 'processing';
-}
-
-function ocrBillViewModel(bill, taskId, index, existingBills = []) {
-  const id = `${taskId}-${index}`;
-  const amount = bill.amount === null || bill.amount === undefined ? '' : Number(bill.amount);
-  return {
-    ...bill,
-    id,
-    amount,
-    status: String(bill.status || 'unpaid').toLowerCase(),
-    confidence: Number(bill.confidence || 0),
-    duplicate: existingBills.some((existing) => (
-      (bill.code && existing.code === bill.code)
-      || (
-        existing.shipper === bill.shipper
-        && existing.date === bill.date
-        && existing.from === bill.from
-        && existing.to === bill.to
-        && Number(existing.amount) === Number(bill.amount)
-      )
-    ))
-  };
-}
-
-async function ocrTaskViewModel(task, includeDuplicates = false, actorId = '') {
-  const owner = actorId || await activeActorId();
-  requireSameActor(owner);
-  const result = task && task.result;
-  const rawBills = result && Array.isArray(result.bills) ? result.bills : [];
-  const legacyReviewRequired = hasLegacyOcrMergeMarker(task.id);
-  const existingBills = includeDuplicates && !legacyReviewRequired && rawBills.length > 0
-    ? await listBills() : [];
-  requireSameActor(owner);
-  const billIds = rawBills.map((bill, index) => `${task.id}-${index}`);
-  const mergedBillIds = await mergedOcrBillIds(task.id, owner);
-  requireSameActor(owner);
-  return {
-    id: task.id,
-    createdAt: task.createdAt,
-    updatedAt: task.updatedAt,
-    status: ocrStatus(task.status),
-    backendStatus: task.status,
-    merged: rawBills.length > 0
-      && billIds.every((id) => mergedBillIds.includes(id)),
-    mergedBillIds,
-    legacyReviewRequired,
-    imagePath: '',
-    bills: rawBills.map((bill, index) => ocrBillViewModel(bill, task.id, index, existingBills)),
-    errorCode: task.errorCode || '',
-    errorMessage: task.errorMessage || '',
-    provider: task.provider || ''
-  };
-}
-
-async function listOcrTasks(options = {}) {
-  const actorId = await activeActorId();
-  requireSameActor(actorId);
-  const includeResults = options.includeResults !== false;
-  const first = await api.request({
-    url: '/ocr/tasks',
-    data: { page: 0, size: 100 }
-  });
-  requireSameActor(actorId);
-  const firstPage = first && first.data && typeof first.data === 'object' ? first.data : {};
-  const pages = [firstPage];
-  const parsedTotalPages = Number(firstPage.totalPages || 1);
-  const totalPages = Number.isFinite(parsedTotalPages) ? Math.max(1, parsedTotalPages) : 1;
-  if (totalPages > 1) {
-    const responses = await Promise.all(Array.from({ length: totalPages - 1 }, (_, index) => (
-      api.request({ url: '/ocr/tasks', data: { page: index + 1, size: 100 } })
-    )));
-    requireSameActor(actorId);
-    responses.forEach((response) => pages.push(response.data || {}));
-  }
-  const summaries = pages.flatMap((page) => (
-    Array.isArray(page.content) ? page.content : []
-  ));
-  const tasks = await Promise.all(summaries.map(async (task) => {
-    requireSameActor(actorId);
-    if (!includeResults || String(task.status || '').toLowerCase() !== 'succeeded') {
-      return ocrTaskViewModel(task, false, actorId);
-    }
-    const response = await api.request({ url: `/ocr/tasks/${task.id}` });
-    requireSameActor(actorId);
-    return ocrTaskViewModel(response.data, false, actorId);
-  }));
-  requireSameActor(actorId);
-  return tasks;
-}
-
-function ocrTaskViewState(task) {
-  return `${task.status}:${task.merged ? '1' : '0'}`;
-}
-
-async function markOcrTasksViewed(tasks) {
-  const key = await actorStorageKey(OCR_VIEWED_TASKS_PREFIX);
-  const viewed = wx.getStorageSync(key);
-  const snapshot = viewed && typeof viewed === 'object' && !Array.isArray(viewed) ? viewed : {};
-  (Array.isArray(tasks) ? tasks : []).forEach((task) => {
-    if (task && task.id !== undefined && task.id !== null) {
-      snapshot[String(task.id)] = ocrTaskViewState(task);
-    }
-  });
-  wx.setStorageSync(key, snapshot);
-}
-
-async function listUnreadOcrTasks(options = {}) {
-  const tasks = await listOcrTasks(options);
-  const key = await actorStorageKey(OCR_VIEWED_TASKS_PREFIX);
-  const viewed = wx.getStorageSync(key);
-  const snapshot = viewed && typeof viewed === 'object' && !Array.isArray(viewed) ? viewed : {};
-  return tasks.filter((task) => (
-    task && task.id !== undefined && task.id !== null
-      && snapshot[String(task.id)] !== ocrTaskViewState(task)
-  ));
-}
-
-async function createOcrTask(imagePath, options = {}) {
-  const actorId = await activeActorId();
-  requireSameActor(actorId);
-  const recognitionHint = String(options.recognitionHint || '').trim();
-  try {
-    wx.setStorageSync(`${OCR_RECOGNITION_HINT_PREFIX}:${actorId}`, recognitionHint);
-  } catch (error) {
-    // A local preference write must not prevent an OCR upload.
-  }
-  const response = await api.uploadFile({
-    url: '/ocr/tasks',
-    filePath: imagePath,
-    name: 'image',
-    formData: { recognitionHint },
-    onProgress: options.onProgress,
-    onTaskCreated: options.onTaskCreated,
-    header: {
-      'Idempotency-Key': api.newIdempotencyKey('ocr-upload')
-    }
-  });
-  requireSameActor(actorId);
-  return ocrTaskViewModel(response.data, false, actorId);
-}
-
-async function getOcrRecognitionHint() {
-  const actorId = await activeActorId();
-  requireSameActor(actorId);
-  const value = wx.getStorageSync(`${OCR_RECOGNITION_HINT_PREFIX}:${actorId}`);
-  requireSameActor(actorId);
-  return typeof value === 'string' ? value : '';
-}
-
-async function getOcrTask(id) {
-  const actorId = await activeActorId();
-  requireSameActor(actorId);
-  const response = await api.request({ url: `/ocr/tasks/${id}` });
-  requireSameActor(actorId);
-  return ocrTaskViewModel(response.data, true, actorId);
-}
-
-async function retryOcrTask(id) {
-  const actorId = await activeActorId();
-  requireSameActor(actorId);
-  const response = await api.request({
-    url: `/ocr/tasks/${id}/retry`,
-    method: 'POST',
-    header: {
-      'Idempotency-Key': api.newIdempotencyKey('ocr-retry')
-    }
-  });
-  requireSameActor(actorId);
-  return { ok: true, task: await ocrTaskViewModel(response.data, false, actorId) };
-}
-
-function prepareOcrCandidate(task, bill, edit) {
-  const status = edit.status === 'paid' ? 'paid' : 'unpaid';
-  const keySuffix = String(task.bills.findIndex((item) => item.id === bill.id) + 1);
-  const createCommand = prepareCreateBill({
-    shipper: edit.shipper || bill.shipper,
-    vehicleCargo: edit.vehicleCargo || bill.vehicleCargo,
-    date: edit.date || bill.date,
-    from: edit.from || bill.from,
-    to: edit.to || bill.to,
-    amount: Number(edit.amount || bill.amount || 0),
-    status: 'unpaid', dueDate: '', tags: []
-  }, `ocr-merge-${task.id}-${keySuffix}`);
-  return { status, keySuffix, createCommand };
-}
-
-async function mergeOcrTask(taskId, selectedIds, edits, resumePending = false) {
-  const owner = await activeActorId();
-  requireSameActor(owner);
-  if (hasLegacyOcrMergeMarker(taskId)) {
-    throw pendingError('LEGACY_OCR_MERGE', '此任务在旧版本中已有合并记录，请到账单列表核对后人工处理');
-  }
-  const task = await getOcrTask(taskId);
-  requireSameActor(owner);
-  if (task && task.legacyReviewRequired) {
-    throw pendingError('LEGACY_OCR_MERGE', '此任务在旧版本中已有合并记录，请到账单列表核对后人工处理');
-  }
-  if (!task || task.status !== 'completed' || task.merged) return { ok: false };
-
-  const selected = new Set(Array.isArray(selectedIds) ? selectedIds : []);
-  const editValues = edits && typeof edits === 'object' ? edits : {};
-  const selectedBills = task.bills.filter((bill) => selected.has(bill.id));
-  if (selectedBills.length === 0) return { ok: false };
-
-  const journal = await readOcrMergeJournal(taskId);
-  requireSameActor(owner);
-  const remaining = selectedBills.filter((bill) => !task.mergedBillIds.includes(bill.id));
-  for (const bill of remaining) {
-    const entry = journal.entries[bill.id];
-    if (!entry || resumePending) continue;
-    if (entry.createCommand.owner !== owner) {
-      throw pendingError('AUTH_IDENTITY_CHANGED', '登录账号已变化，请切回原账号确认');
-    }
-    const proposed = prepareOcrCandidate(task, bill, editValues[bill.id] || {});
-    if (JSON.stringify(entry.createCommand) !== JSON.stringify(proposed.createCommand)
-      || entry.status !== proposed.status) {
-      throw pendingError('PENDING_OCR_MERGE', '这笔识别账单已开始合并，请确认是否按首次提交内容继续');
-    }
-  }
-  let count = 0;
-  for (let index = 0; index < selectedBills.length; index += 1) {
-    if (currentActorId() !== owner) {
-      throw pendingError('AUTH_IDENTITY_CHANGED', '登录账号已变化，请切回原账号确认');
-    }
-    const bill = selectedBills[index];
-    if (task.mergedBillIds.includes(bill.id)) continue;
-    const proposed = prepareOcrCandidate(task, bill, editValues[bill.id] || {});
-    let entry = journal.entries[bill.id];
-    if (entry && entry.createCommand.owner !== owner) {
-      throw pendingError('AUTH_IDENTITY_CHANGED', '登录账号已变化，请切回原账号确认');
-    }
-    if (!entry) {
-      entry = { createCommand: proposed.createCommand, status: proposed.status };
-      journal.entries[bill.id] = entry;
-      wx.setStorageSync(journal.key, journal.entries);
-    }
-    let created;
-    try {
-      created = await sendBillSave(entry.createCommand);
-      if (currentActorId() !== owner) {
-        throw pendingError('AUTH_IDENTITY_CHANGED', '登录账号已变化，请切回原账号确认');
-      }
-    } catch (error) {
-      if (error.code === 'AUTH_IDENTITY_CHANGED') throw error;
-      if (entry.createdId && !isUncertainResult(error)) {
-        throw pendingError('PENDING_OCR_MERGE', '已创建的识别账单状态发生变化，请在账单列表中核对');
-      }
-      if (!isUncertainResult(error) && !entry.createdId) {
-        delete journal.entries[bill.id];
-        wx.setStorageSync(journal.key, journal.entries);
-      }
-      throw error;
-    }
-    entry.createdId = created.id;
-    wx.setStorageSync(journal.key, journal.entries);
-    if (entry.status === 'paid') {
-      const expectedPayment = ocrPaymentCommand(entry, created.id, taskId, proposed.keySuffix);
-      if (!entry.paymentCommand) {
-        entry.paymentCommand = expectedPayment;
-        wx.setStorageSync(journal.key, journal.entries);
-      }
-      if (JSON.stringify(entry.paymentCommand) !== JSON.stringify(expectedPayment)) {
-        throw pendingError('PENDING_OCR_MERGE', '识别账单收款命令与首次提交内容不一致，请在账单列表中核对');
-      }
-      try {
-        await markPaid(created.id, entry.paymentCommand);
-      } catch (error) {
-        if (error.code === 'AUTH_IDENTITY_CHANGED') throw error;
-        if (!isUncertainResult(error)) {
-          throw pendingError('PENDING_OCR_MERGE', '识别账单收款状态发生变化，请在账单列表中核对');
-        }
-        throw error;
-      }
-    }
-    if (currentActorId() !== owner) {
-      throw pendingError('AUTH_IDENTITY_CHANGED', '登录账号已变化，请切回原账号确认');
-    }
-    await saveMergedOcrTask(taskId, [...task.mergedBillIds, bill.id]);
-    task.mergedBillIds.push(bill.id);
-    delete journal.entries[bill.id];
-    wx.setStorageSync(journal.key, journal.entries);
-    count += 1;
-  }
-  return { ok: true, count };
-}
+const ocr = require('./ocr-service')({
+  api, activeActorId, requireSameActor, currentActorId, isUncertainResult,
+  pendingError, listBills, prepareCreateBill, sendBillSave,
+  pendingPaymentPrefix: PENDING_PAYMENT_PREFIX
+});
 
 module.exports = {
   currentActorId,
@@ -897,14 +589,7 @@ module.exports = {
   suggestShippers,
   resolveShipperName,
   suggestBillKeywords,
-  listOcrTasks,
-  listUnreadOcrTasks,
-  markOcrTasksViewed,
-  createOcrTask,
-  getOcrRecognitionHint,
-  getOcrTask,
-  retryOcrTask,
-  mergeOcrTask,
+  ...ocr,
   statusText,
   billViewModel
 };

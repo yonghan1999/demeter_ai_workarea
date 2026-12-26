@@ -53,6 +53,7 @@ pub fn router(pool: PgPool, exchange: Exchange, storage: Storage) -> Router {
     Router::new()
         .route("/api/v1/ocr/tasks", get(ocr::list).post(ocr::create))
         .route("/api/v1/ocr/tasks/{id}", get(ocr::get))
+        .route("/api/v1/ocr/tasks/{id}/image", get(ocr::original))
         .route("/api/v1/ocr/tasks/{id}/retry", post(ocr::retry))
         .layer(axum::extract::DefaultBodyLimit::max(11 * 1024 * 1024))
         .route(LOGIN, post(login))
@@ -170,15 +171,6 @@ async fn prepare(app: &App, mut req: Request, id: &str, upload: bool) -> Result<
         return Err(Error::BodyLimit);
     }
     req.extensions_mut().insert(Trace(id.into()));
-    let (parts, body) = req.into_parts();
-    let bytes = tokio::time::timeout(
-        std::time::Duration::from_secs(10),
-        axum::body::to_bytes(body, maximum),
-    )
-    .await
-    .map_err(|_| Error::Malformed)?
-    .map_err(|_| Error::BodyLimit)?;
-    let mut req = Request::from_parts(parts, Body::from(bytes));
     if !login {
         if req.headers().get_all("authorization").iter().count() > 1 {
             return Err(Error::Unauthorized("Authentication is required"));
@@ -221,9 +213,27 @@ async fn prepare(app: &App, mut req: Request, id: &str, upload: bool) -> Result<
             None => {}
         }
     }
+    let (parts, body) = req.into_parts();
+    let bytes = tokio::time::timeout(
+        std::time::Duration::from_secs(if upload { 60 } else { 10 }),
+        axum::body::to_bytes(body, maximum),
+    )
+    .await
+    .map_err(|_| {
+        if upload {
+            Error::UploadTimeout
+        } else {
+            Error::Malformed
+        }
+    })?
+    .map_err(|_| Error::BodyLimit)?;
+    let req = Request::from_parts(parts, Body::from(bytes));
     if input::header(req.headers(), "accept").is_some_and(|v| {
         !v.split(',').any(|s| {
             let mime = s.split(';').next().unwrap_or("").trim();
+            if req.uri().path().ends_with("/image") && mime.starts_with("image/") {
+                return true;
+            }
             [
                 "*/*",
                 "application/*",
