@@ -1,7 +1,9 @@
 const { money } = require('./format');
+const { normalized, vocabulary, suspectedSwap, names } = require('./ocr-vocabulary');
 
 const fields = ['shipper', 'date', 'from', 'to', 'vehicleCargo', 'amount'];
 const labels = { shipper: '托运人', date: '日期', from: '始发地', to: '目的地', vehicleCargo: '车型或货物', amount: '金额' };
+const alerts = { shipper: '姓名存疑', from: '始发地存疑', to: '目的地存疑', vehicleCargo: '车型存疑' };
 
 function cents(value) {
   const parts = /^(\d+)(?:\.(\d{1,2}))?$/.exec(String(value == null ? '' : value).trim());
@@ -17,11 +19,6 @@ function total(rows) {
 function validDate(value) {
   return /^\d{4}-\d\d-\d\d$/.test(value) && !value.startsWith('0000')
     && Number.isFinite(Date.parse(value)) && new Date(value).toISOString().slice(0, 10) === value;
-}
-
-function normalized(value) {
-  const s = String(value || '').trim();
-  return (s.normalize ? s.normalize('NFKC') : s).replace(/\s+/g, '').toLowerCase();
 }
 
 function summaryRow(row) {
@@ -79,27 +76,42 @@ function signature(row) {
 }
 
 function indexBills(bills) {
+  const words = vocabulary();
   const byCode = new Map();
   const byTrip = new Map();
   const byId = new Map();
   function add(bill) {
+    words.add(bill);
     byId.set(bill.id, bill);
     if (bill.code) byCode.set(bill.code, bill);
     const key = signature(bill);
     if (key && !byTrip.has(key)) byTrip.set(key, bill);
   }
   bills.forEach(add);
-  return { add, byId, find: row => byCode.get(row.code) || byTrip.get(signature(row)) };
+  return { add, byId, find: row => byCode.get(row.code) || byTrip.get(signature(row)),
+    choices: words.choices, isCargo: words.isCargo };
 }
 
-function concerns(row) {
+function flaggedFields(row, errors, swap) {
+  const flags = {};
+  const scores = row.fieldConfidences || {};
+  const touched = row.touched || [];
+  for (const field of fields) {
+    const uncertain = !row.manual && !touched.includes(field)
+      && (!normalized(row[field]) || !Number.isFinite(scores[field]) || scores[field] < 0.85);
+    if (errors[field] || (!row.checked && !row.pending && uncertain)) flags[field] = true;
+  }
+  if (swap) flags[swap] = flags.vehicleCargo = true;
+  return flags;
+}
+
+function concerns(row, flags) {
   if (row.pending) return ['首次提交结果待确认'];
   if (row.checked) return [];
-  if (row.edited) return ['请确认更改'];
-  const scores = row.fieldConfidences || {};
-  const issues = fields.filter((key) => !row[key] || !Number.isFinite(scores[key]) || scores[key] < 0.85);
+  const issues = Object.keys(flags);
   if (issues.length === fields.length) return ['请逐项核对'];
-  if (issues.length) return issues.map(key => '核对' + labels[key]);
+  if (issues.length) return issues.map(key => alerts[key] || '核对' + labels[key]);
+  if (row.edited) return [row.linked ? '已同步 · 待核对' : '请确认更改'];
   return row.confidence >= 0.85 ? [] : ['请核对原单'];
 }
 
@@ -126,17 +138,21 @@ function inspectRows(rows, history, incomplete = false) {
     const duplicate = Boolean(existing || same.length);
     const needsDecision = duplicate && !row.distinct && !row.pending;
     const errors = validate(row);
-    const issues = concerns(row);
+    const swapKey = row.pending || row.checked || row.manual ? '' : suspectedSwap(row, history);
+    const flags = flaggedFields(row, errors, swapKey);
+    const issues = concerns(row, flags);
     const complete = !Object.keys(errors).length;
     const eligible = !row.skipped && complete && !needsDecision
       && (row.pending || (issues.length === 0 && (!incomplete || row.checked)));
     const selected = eligible && (row.selected !== false);
     const reason = row.pending ? '待确认' : summaryRow(row) ? '疑似合计行' : !cents(row.amount) ? '待补金额'
       : needsDecision ? '疑似重复' : !complete ? '待补全'
-        : !eligible ? issues[0] || '待核对' : row.distinct ? '另跑一趟'
+        : swapKey ? names[swapKey] + '与车型可能填反'
+          : !eligible ? issues[0] || '待核对' : row.distinct ? '另跑一趟'
           : row.checked ? '已核对' : '未收款';
     return {
-      ...row, selected, eligible, duplicate, needsDecision, reason, match,
+      ...row, selected, eligible, duplicate, needsDecision, reason, match, flags, swapKey,
+      needsReview: Boolean(!row.skipped && (!eligible || (row.pending && !row.checked))),
       issues: issues.join('、'), status: 'unpaid',
       sameRows: same.map(other => other.position).join('、'),
       amountText: cents(row.amount) ? money(row.amount) : '补金额 ›',
@@ -153,7 +169,8 @@ function restoreRows(task, current) {
     const frozen = pending[bill.id];
     return {
       ...bill, ...(draft.values || {}), ...(frozen ? values(frozen.createCommand.payload) : {}),
-      edited: Boolean(draft.edited), checked: Boolean(draft.checked), distinct: Boolean(draft.distinct),
+      edited: Boolean(draft.edited), checked: !frozen && Boolean(draft.checked), distinct: Boolean(draft.distinct),
+      touched: draft.touched || [], linked: frozen ? null : draft.linked || null,
       skipped: !frozen && Boolean(draft.skipped), pending: Boolean(frozen),
       selected: frozen ? true : draft.selected
     };
@@ -164,7 +181,8 @@ function restoreRows(task, current) {
 function draftOf(row) {
   return {
     values: values(row), edited: Boolean(row.edited), checked: Boolean(row.checked), distinct: Boolean(row.distinct),
-    selected: Boolean(row.selected), skipped: Boolean(row.skipped), manual: Boolean(row.manual)
+    selected: Boolean(row.selected), skipped: Boolean(row.skipped), manual: Boolean(row.manual),
+    touched: row.touched || [], linked: row.linked || null
   };
 }
 

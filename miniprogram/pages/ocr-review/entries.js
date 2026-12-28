@@ -56,7 +56,7 @@ module.exports = bills => ({
   },
 
   async mergeCandidates(candidateIds, edits, resumePendingId = '') {
-    if (this.data.merging || candidateIds.length === 0 || !this.sameOwner()) return;
+    if (this.data.onlyIssues || this.data.merging || candidateIds.length === 0 || !this.sameOwner()) return;
     this.setData({ merging: true, mergeDisabled: true, mergeNotice: '' });
     const receipts = [];
     const done = [];

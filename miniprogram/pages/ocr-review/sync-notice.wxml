@@ -1,0 +1,7 @@
+<view wx:if="{{syncNotice}}" class="spread sync-notice">
+  <view class="sync-detail">
+    <view>已同步修改{{syncNotice.count > 3 ? ' ' + syncNotice.count : '第 ' + syncNotice.positions}} 笔</view>
+    <view class="trim">{{syncNotice.label}}　{{syncNotice.read}} → {{syncNotice.value}}</view>
+  </view>
+  <button class="ui-button link" disabled="{{merging}}" bindtap="undoSync">撤销同步</button>
+</view>

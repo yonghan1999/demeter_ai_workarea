@@ -20,8 +20,11 @@ module.exports = function createMerge(deps) {
     const rows = review.restoreRows(task).map(row => {
       if (journal[row.id]) return row;
       const edit = edits[row.id] || {};
+      const values = review.values({ ...row, ...edit });
+      const changed = review.fields.some(field => values[field] !== (row[field] == null ? '' : row[field]));
       return {
-        ...row, ...review.values({ ...row, ...edit }),
+        ...row, ...values, edited: row.edited || changed || !!edit.edited,
+        checked: edit.checked === true || (!changed && row.checked && edit.checked !== false),
         skipped: row.skipped || !!edit.skipped,
         distinct: !!edit.distinct
       };
@@ -48,6 +51,7 @@ module.exports = function createMerge(deps) {
         if (row.needsDecision) {
           throw pendingError('OCR_DUPLICATE', '请先确认疑似重复的账单');
         }
+        if (!row.eligible) throw pendingError('OCR_REVIEW_REQUIRED', '请先核对这笔账单');
       }
       commands.push({ row, entry: entry || { createCommand: proposed, status: 'unpaid' } });
     }

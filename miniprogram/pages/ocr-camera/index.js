@@ -5,12 +5,14 @@ const { withSystemLayout, safeBack } = require('../../utils/system');
 Page(withSystemLayout({
   data: {
     imagePath: '', recognitionHint: '', remember: false, recognitionHintLoading: true,
+    hintOpen: false, checking: false, qualityWarning: '',
     submitting: false, cameraDenied: false, errorMessage: '', uploadProgress: 0, blocked: false
   },
 
   async onLoad(options) {
     this.owner = billService.currentActorId();
     this.attempt = 0;
+    this.photoSeq = 0;
     if (options.capture === '1') this.takePhoto();
     try {
       const recognitionHint = await billService.getOcrRecognitionHint();
@@ -31,7 +33,9 @@ Page(withSystemLayout({
     this.attempt += 1;
     if (this.uploadTask) this.uploadTask.abort();
     this.uploadTask = null;
-    this.setData({ imagePath: '', recognitionHint: '', submitting: false, blocked: true,
+    this.photoSeq++;
+    this.setData({ imagePath: '', recognitionHint: '', hintOpen: false, remember: false, submitting: false, blocked: true,
+      qualityWarning: '', checking: false,
       errorMessage: '登录账号已变化，请重新打开页面' });
     return false;
   },
@@ -42,6 +46,7 @@ Page(withSystemLayout({
 
   onUnload() {
     this.disposed = true;
+    this.photoSeq++;
     this.attempt += 1;
     if (this.uploadTask) this.uploadTask.abort();
   },
@@ -55,11 +60,7 @@ Page(withSystemLayout({
         if (this.disposed || !this.sameOwner()) return;
         const file = res.tempFiles && res.tempFiles[0];
         if (!file || !file.tempFilePath) return;
-        if (file.size > 10 * 1024 * 1024) {
-          this.setData({ imagePath: '', errorMessage: '图片超过 10 MB，请从相册选择较小的原图或分开拍摄。' });
-          return;
-        }
-        this.setData({ imagePath: file.tempFilePath, cameraDenied: false, errorMessage: '', uploadProgress: 0 });
+        return this.checkPhoto(file);
       },
       fail: (error) => {
         if (this.disposed || !this.sameOwner() || /cancel/i.test(error.errMsg || '')) return;
@@ -73,10 +74,31 @@ Page(withSystemLayout({
     });
   },
 
+  async checkPhoto(file) {
+    const seq = ++this.photoSeq;
+    if (file.size > 10 * 1024 * 1024) {
+      this.setData({ imagePath: '', checking: false, qualityWarning: '',
+        errorMessage: '图片超过 10 MB，请从相册选择较小的原图或分开拍摄。' });
+      return;
+    }
+    this.setData({ imagePath: file.tempFilePath, checking: true, qualityWarning: '',
+      cameraDenied: false, errorMessage: '', uploadProgress: 0 });
+    const cancelled = () => this.disposed || seq !== this.photoSeq;
+    const quality = await billService.checkOcrPhoto(file.tempFilePath, cancelled);
+    if (cancelled() || !this.sameOwner()) return;
+    const qualityWarning = quality === 'blur' ? '字迹可能模糊，建议拿稳手机重新拍清楚。'
+      : quality === 'faint' ? '没看清字迹，请检查光线和拍摄距离。' : '';
+    this.setData({ checking: false, qualityWarning });
+  },
+
   preview() {
     if (!this.sameOwner() || this.data.submitting) return;
     if (this.data.imagePath) wx.previewImage({ urls: [this.data.imagePath] });
     else this.takePhoto();
+  },
+
+  toggleHint() {
+    if (this.sameOwner() && !this.data.submitting) this.setData({ hintOpen: !this.data.hintOpen });
   },
 
   onRecognitionHintInput(event) {
@@ -92,7 +114,7 @@ Page(withSystemLayout({
   },
 
   async createTask(imagePath) {
-    if (this.data.submitting || this.data.recognitionHintLoading || !this.sameOwner()) return;
+    if (this.choosing || this.data.checking || this.data.submitting || this.data.recognitionHintLoading || !this.sameOwner()) return;
     this.uploadTask = null;
     const attempt = (this.attempt || 0) + 1;
     this.attempt = attempt;

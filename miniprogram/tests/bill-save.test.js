@@ -379,9 +379,10 @@ test('OCR partial merge resumes only unfinished candidates with the original bod
     }
     throw new Error(`unexpected ${options.url}`);
   });
-  const edits = Object.fromEntries(candidates.map((item) => [item.externalId, item]));
   const ids = [`${taskId}-0`, `${taskId}-1`];
-  const byId = Object.fromEntries(ids.map((id, index) => [id, candidates[index]]));
+  await assert.rejects(env.service.mergeOcrTask(taskId, ids), { code: 'OCR_REVIEW_REQUIRED' });
+  assert.equal(createRequests.length, 0);
+  const byId = Object.fromEntries(ids.map((id, index) => [id, { ...candidates[index], checked: true }]));
   await assert.rejects(env.service.mergeOcrTask(taskId, ids, byId));
   const partial = await env.service.getOcrTask(taskId);
   assert.deepEqual(partial.mergedBillIds, [ids[0]]);
@@ -416,7 +417,7 @@ test('OCR does not collect money from model status, old edits or replay', async 
   const task = await env.service.getOcrTask('cash');
   assert.ok(task.bills.every(row => row.status === 'unpaid'));
   const ids = task.bills.map(row => row.id);
-  const edits = Object.fromEntries(ids.map(id => [id, { status: 'paid' }]));
+  const edits = Object.fromEntries(ids.map(id => [id, { status: 'paid', checked: true }]));
   assert.equal((await env.service.mergeOcrTask('cash', ids, edits)).count, 4);
   assert.equal((await env.service.mergeOcrTask('cash', ids, edits)).count, 0);
   assert.equal(count, 4);

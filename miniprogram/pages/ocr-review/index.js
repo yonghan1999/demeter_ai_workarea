@@ -1,6 +1,7 @@
 const billService = require('../../services/bill-service');
 const { withSystemLayout, safeBack } = require('../../utils/system');
 const review = require('../../utils/ocr-review');
+const { lastBatch } = require('../../utils/ocr-corrections');
 const { failureText, nextDelay, expired, needsReview } = require('../../utils/ocr-state');
 
 function taskState(task) {
@@ -22,7 +23,7 @@ Page(withSystemLayout({
     duplicateCount: 0, skippedCount: 0, bookedCount: 0,
     remaining: 0, allText: '选中可入账项', receipt: null, editor: null,
     dateRange: null, undoAvailable: false, imagePath: '', imageLoading: false, draftError: '',
-    rowPreview: null, rowNote: '', marker: ''
+    rowPreview: null, rowNote: '', marker: '', issueCount: 0, onlyIssues: false, syncNotice: null
   },
 
   async onLoad(options) {
@@ -60,7 +61,7 @@ Page(withSystemLayout({
     this.setData({
       task: null, reviewBills: [], receipt: null, editor: null, dateRange: null,
       selectedIds: [], loading: false, processing: false, retryable: false, loadFailed: false, failedImage: false,
-      total: '¥0.00', mergeNotice: '', paper: null, draftError: '',
+      total: '¥0.00', mergeNotice: '', paper: null, draftError: '', syncNotice: null, onlyIssues: false, issueCount: 0,
       stateTitle: '登录账号已变化', stateText: '请返回账本，重新打开识别任务。'
     });
     return false;
@@ -176,18 +177,25 @@ Page(withSystemLayout({
     if (this.data.merging || !this.sameOwner()) return;
     const id = event.currentTarget.dataset.id;
     const target = this.data.reviewBills.find(row => row.id === id);
-    if (!target) return;
+    if (!target || target.skipped || (this.data.onlyIssues && !target.needsReview)) return;
+    if (this.data.onlyIssues) return this.editRow(event);
     if (!target.eligible) return this.editRow(event);
     this.applyReviewBills(this.data.reviewBills.map(row => row.id === id
       ? { ...row, selected: !row.selected } : row));
   },
 
   toggleAll() {
-    if (this.data.merging || !this.sameOwner()) return;
+    if (this.data.merging || this.data.onlyIssues || !this.sameOwner()) return;
     const shouldSelect = this.data.reviewBills.some(row => row.eligible && !row.selected);
     this.applyReviewBills(this.data.reviewBills.map(row => ({
       ...row, selected: Boolean(shouldSelect && row.eligible)
     })));
+  },
+
+  setFilter(event) {
+    if (this.data.merging || this.data.editor || !this.sameOwner()) return;
+    this.setData({ onlyIssues: event.currentTarget.dataset.filter === 'issues' });
+    if (wx.pageScrollTo) wx.pageScrollTo({ scrollTop: 0, duration: 0 });
   },
 
   applyReviewBills(rows, save = true) {
@@ -196,6 +204,7 @@ Page(withSystemLayout({
     const patch = {
       paper: this.context ? review.paperCheck(this.context, rows) : null,
       reviewBills: rows, selectedIds: selected.map(row => row.id), remaining: remaining.length,
+      issueCount: remaining.filter(row => row.needsReview).length, syncNotice: lastBatch(this.context, rows),
       skippedCount: rows.length - remaining.length, total: review.total(selected),
       duplicateCount: remaining.filter(row => row.needsDecision).length,
       pendingCount: remaining.filter(row => row.pending).length,
@@ -226,11 +235,11 @@ Page(withSystemLayout({
   },
 
   async merge() {
-    if (!this.data.selectedIds.length || this.data.merging || this.data.editor || this.data.dateRange
+    if (this.data.onlyIssues || !this.data.selectedIds.length || this.data.merging || this.data.editor || this.data.dateRange
       || this.data.receipt || !this.sameOwner()) return;
     const rows = this.data.reviewBills.map(row => row.selected ? review.withErrors(row) : row);
     this.setData({ reviewBills: rows });
-    if (rows.some(r => r.selected && (r.validationMessage || r.skipped || r.needsDecision))) {
+    if (rows.some(r => r.selected && (r.validationMessage || r.skipped || r.needsDecision || r.eligible === false))) {
       wx.showToast({ title: '请检查标红字段', icon: 'none' });
       return;
     }

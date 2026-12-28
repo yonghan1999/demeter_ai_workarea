@@ -18,14 +18,18 @@
   justify-content: center;
   gap: 14rpx;
 }
-.capture.ready { background: #18223a; border-radius: 0; }
+.capture.ready { background: #18223a; }
 .preview { width: 100%; height: 100%; }
 .preview-help { text-align: center; margin-top: 14rpx; }
 .camera-icon { padding: 24rpx; border-radius: 50%; background: #244fe5; }
 .camera-icon image { display: block; width: 56rpx; height: 56rpx; }
 .label { font-size: 31rpx; font-weight: 700; }
 .pair, .spread { display: flex; align-items: center; justify-content: space-between; gap: 16rpx; }
-.pair { margin: 24rpx 0 46rpx; }
+.pair { margin: 24rpx 0 30rpx; }
+.ui-button.disclosure { width: 100%; padding: 24rpx 0; border-top: 1rpx solid #e3e9f2; }
+.counter { text-align: right; }
+.retake .ui-button.primary { flex: 1; }
+.retake .ui-button.option { width: 39%; line-height: 100rpx; color: #244fe5; background: #edf3ff; font-weight: 600; }
 .ui-button.option { background: #f3f6fa; border-radius: 24rpx; line-height: 90rpx; width: 48%; font-size: 29rpx; }
 .explain { width: 100%; box-sizing: border-box; background: #f3f6fa; border-radius: 24rpx; margin: 20rpx 0; padding: 24rpx; height: 152rpx; line-height: 1.55; font-size: 29rpx; }
 .spread switch { transform: scale(.82); transform-origin: right; }

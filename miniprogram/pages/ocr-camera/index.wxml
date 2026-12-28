@@ -16,27 +16,37 @@
         <view class="hint">铺平账本，避开反光和阴影</view>
       </block>
     </view>
-    <view wx:if="{{imagePath}}" class="hint preview-help">点照片放大，检查首末两行和运费一列</view>
+    <view wx:if="{{checking}}" class="hint preview-help">正在检查照片清晰度…</view>
+    <view wx:elif="{{qualityWarning}}" class="warning preview-help">{{qualityWarning}}</view>
+    <view wx:elif="{{imagePath}}" class="hint preview-help">点照片放大，检查首末两行和运费一列</view>
     <view class="pair">
-      <button class="ui-button option" disabled="{{blocked || submitting}}" bindtap="takePhoto">{{imagePath ? '重新拍照' : '拍照'}}</button>
+      <button wx:if="{{!qualityWarning || submitting}}" class="ui-button option" disabled="{{blocked || submitting}}" bindtap="takePhoto">{{imagePath ? '重新拍照' : '拍照'}}</button>
+      <button wx:else class="ui-button option" bindtap="preview">放大检查</button>
       <button class="ui-button option" disabled="{{blocked || submitting}}" bindtap="chooseFromAlbum">从相册选</button>
     </view>
-    <view class="spread">
+    <button class="ui-button spread disclosure" disabled="{{blocked || submitting}}" bindtap="toggleHint">
       <text class="label">识别说明</text>
-      <text class="hint">选填　{{recognitionHint.length}} / 500</text>
-    </view>
-    <textarea class="explain" value="{{recognitionHint}}" maxlength="500" disabled="{{blocked || submitting || recognitionHintLoading}}"
-      bindinput="onRecognitionHintInput" placeholder="例如，依次为日期、托运人、起点、终点、车型、运费（元）。" cursor-spacing="30" adjust-position />
-    <label class="spread">
-      <text class="hint">在本机记住这份版式说明</text>
-      <switch color="#244fe5" checked="{{remember}}" disabled="{{blocked || submitting || recognitionHintLoading}}" bindchange="toggleRemember" />
-    </label>
+      <text class="hint">{{recognitionHint.length ? (remember ? '已记住 · ' : '已填 · ') + recognitionHint.length + ' 字' : '选填'}}　{{hintOpen ? '收起' : '展开 ›'}}</text>
+    </button>
+    <block wx:if="{{hintOpen}}">
+      <textarea class="explain" value="{{recognitionHint}}" maxlength="500" disabled="{{blocked || submitting || recognitionHintLoading}}"
+        bindinput="onRecognitionHintInput" placeholder="例如，从左到右是日期、姓名、车型、起点、终点和运费。" cursor-spacing="30" adjust-position />
+      <view class="hint counter">{{recognitionHint.length}} / 500</view>
+      <label class="spread">
+        <text class="hint">在本机记住这份版式说明</text>
+        <switch color="#244fe5" checked="{{remember}}" disabled="{{blocked || submitting || recognitionHintLoading}}" bindchange="toggleRemember" />
+      </label>
+    </block>
   </view>
   <bottom-action-bar safe-style="{{systemLayout.bottomSafeStyle}}">
     <view wx:if="{{submitting}}" class="spread">
       <text class="label">{{uploadProgress === 100 ? '正在确认任务…' : '正在上传 ' + uploadProgress + '%'}}</text>
       <button class="ui-button option" bindtap="cancelUpload">取消上传</button>
     </view>
-    <button wx:else class="ui-button primary" disabled="{{blocked || recognitionHintLoading}}" bindtap="primaryAction">{{imagePath ? '开始识别' : '拍摄账本'}}</button>
+    <view wx:elif="{{qualityWarning}}" class="spread retake">
+      <button class="ui-button option" disabled="{{blocked || recognitionHintLoading}}" bindtap="primaryAction">仍要识别</button>
+      <button class="ui-button primary" disabled="{{blocked}}" bindtap="takePhoto">重新拍清楚</button>
+    </view>
+    <button wx:else class="ui-button primary" disabled="{{blocked || recognitionHintLoading || checking}}" bindtap="primaryAction">{{checking ? '检查照片中…' : imagePath ? '开始识别' : '拍摄账本'}}</button>
   </bottom-action-bar>
 </view>

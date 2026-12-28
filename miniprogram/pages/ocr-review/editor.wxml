@@ -1,8 +1,9 @@
 <bottom-sheet wx:if="{{editor && !imagePath}}" visible="{{true}}" title="{{editor.title}}"
-  subtitle="{{editor.manual ? '手工补录' : '识别第 ' + editor.position + ' 笔'}}{{editor.score ? '  ·  识别参考 ' + editor.score : ''}}"
+  subtitle="{{editor.manual ? '手工补录' : editor.needsDecision || editor.pending ? '识别第 ' + editor.position + ' 笔' : editor.reason}}"
   safe-style="{{systemLayout.bottomSafeStyle}}" bind:close="closeEditor">
-  <scroll-view scroll-y class="editor-scroll">
-    <view class="edit-content">
+  <scroll-view scroll-y scroll-into-view="trip-{{editor.position}}" class="editor-scroll">
+    <view class="edit-content" id="trip-{{editor.position}}">
+      <include src="./sync-notice.wxml" />
       <view wx:if="{{!rowPreview}}" class="spread">
         <view class="heading trim">{{editor.shipper || '待补托运人'}}</view>
         <button class="ui-button link" disabled="{{!task.retained || imageLoading}}" bindtap="original">{{task.retained ? '看整页 ›' : '原图不可用'}}</button>
@@ -20,7 +21,11 @@
       </view>
       <view wx:elif="{{rowNote && task.retained}}" class="strip-note">{{rowNote}}</view>
       <view wx:if="{{editor.pending}}" class="notice">上次提交结果未知。请核对首次内容，继续入账只会确认同一笔。</view>
-      <view wx:elif="{{editor.issues}}" class="warn">{{editor.issues}}</view>
+      <view wx:elif="{{editor.issues && editor.issues !== editor.reason && !editor.swapKey && !editor.exchanged && !editor.manual}}" class="warn edit-hint">{{editor.issues}}</view>
+      <view wx:if="{{editor.swap}}" class="exchange spread {{editor.swapKey ? 'suspect' : ''}}">
+        <text>{{editor.exchanged ? '已交换' + editor.swapName + '和车型' : editor.swapName + '与车型' + (editor.swapKey ? '可能填反了' : '')}}</text>
+        <button class="ui-button link" data-id="{{editor.id}}" bindtap="swapFields">{{editor.exchanged ? '换回去' : '交换两项'}}</button>
+      </view>
       <view wx:if="{{editor.match}}" class="comparison">
         <view class="spread">
           <button class="ui-button link trim" data-id="{{editor.match.id}}" bindtap="openBill">账本已有 · {{editor.match.code || editor.match.shipper}} ›</button>
@@ -41,47 +46,60 @@
         </view>
       </view>
       <view wx:if="{{editor.needsDecision}}" class="hint">同一笔可跳过。另跑一趟将新记为未收，原账单和收款都会保留。</view>
-      <view class="form-field {{editor.validationErrors.amount ? 'invalid' : ''}}">
-        <text>运费（元）</text>
-        <input class="fare" type="digit" value="{{editor.amount}}" placeholder="请对照原单填写" maxlength="14" adjust-position
-          disabled="{{editor.pending}}" data-id="{{editor.id}}" data-field="amount" bindinput="setField" />
+      <view class="pair">
+        <label class="cell {{editor.flags.shipper ? 'suspect' : ''}} {{editor.active === 'shipper' ? 'active' : ''}} {{editor.validationErrors.shipper ? 'invalid' : ''}}">
+          <text>托运人</text>
+          <input value="{{editor.shipper}}" placeholder="填写托运人" maxlength="120" disabled="{{editor.pending}}"
+            data-id="{{editor.id}}" data-field="shipper" bindfocus="focusField" bindinput="setField" cursor-spacing="80" />
+        </label>
+        <label class="cell {{editor.flags.amount ? 'suspect' : ''}} {{editor.active === 'amount' ? 'active' : ''}} {{editor.validationErrors.amount ? 'invalid' : ''}}">
+          <text>运费（元）</text>
+          <input class="fare" type="digit" value="{{editor.amount}}" placeholder="对照原单填写" maxlength="14"
+            disabled="{{editor.pending}}" data-id="{{editor.id}}" data-field="amount" bindfocus="focusField" bindinput="setField" />
+        </label>
       </view>
-      <view class="form-field {{editor.validationErrors.shipper ? 'invalid' : ''}}">
-        <text>托运人</text>
-        <input value="{{editor.shipper}}" placeholder="填写托运人" maxlength="120" disabled="{{editor.pending}}"
-          data-id="{{editor.id}}" data-field="shipper" bindinput="setField" />
+      <block wx:if="{{editor.active === 'shipper' || editor.active === 'amount'}}"><include src="./assist.wxml" /></block>
+      <view class="pair">
+        <label class="cell {{editor.flags.from ? 'suspect' : ''}} {{editor.active === 'from' ? 'active' : ''}} {{editor.validationErrors.from ? 'invalid' : ''}}">
+          <text>始发地</text>
+          <input value="{{editor.from}}" placeholder="从哪里出发" maxlength="64" disabled="{{editor.pending}}"
+            data-id="{{editor.id}}" data-field="from" bindfocus="focusField" bindinput="setField" cursor-spacing="80" />
+        </label>
+        <label class="cell {{editor.flags.to ? 'suspect' : ''}} {{editor.active === 'to' ? 'active' : ''}} {{editor.validationErrors.to ? 'invalid' : ''}}">
+          <text>目的地</text>
+          <input value="{{editor.to}}" placeholder="送到哪里" maxlength="64" disabled="{{editor.pending}}"
+            data-id="{{editor.id}}" data-field="to" bindfocus="focusField" bindinput="setField" cursor-spacing="80" />
+        </label>
       </view>
-      <view class="form-field {{editor.validationErrors.date ? 'invalid' : ''}}">
-        <text>运输日期</text>
-        <picker mode="date" value="{{editor.date}}" disabled="{{editor.pending}}" data-id="{{editor.id}}" bindchange="setDate">{{editor.date || '选择日期'}} ›</picker>
+      <block wx:if="{{editor.active === 'from' || editor.active === 'to'}}"><include src="./assist.wxml" /></block>
+      <view class="pair">
+        <label class="cell {{editor.flags.vehicleCargo ? 'suspect' : ''}} {{editor.active === 'vehicleCargo' ? 'active' : ''}} {{editor.validationErrors.vehicleCargo ? 'invalid' : ''}}">
+          <text>车型或货物</text>
+          <input value="{{editor.vehicleCargo}}" placeholder="选填" maxlength="120" disabled="{{editor.pending}}"
+            data-id="{{editor.id}}" data-field="vehicleCargo" bindfocus="focusField" bindinput="setField" cursor-spacing="80" />
+        </label>
+        <view class="cell {{editor.flags.date ? 'suspect' : ''}} {{editor.active === 'date' ? 'active' : ''}} {{editor.validationErrors.date ? 'invalid' : ''}}">
+          <text>运输日期</text>
+          <picker mode="date" value="{{editor.date}}" disabled="{{editor.pending}}" data-id="{{editor.id}}" bindchange="setDate">{{editor.date || '选择日期'}} ›</picker>
+        </view>
       </view>
-      <view class="form-field {{editor.validationErrors.from ? 'invalid' : ''}}">
-        <text>始发地</text>
-        <input value="{{editor.from}}" placeholder="从哪里出发" maxlength="64" disabled="{{editor.pending}}"
-          data-id="{{editor.id}}" data-field="from" bindinput="setField" />
-      </view>
-      <view class="form-field {{editor.validationErrors.to ? 'invalid' : ''}}">
-        <text>目的地</text>
-        <input value="{{editor.to}}" placeholder="送到哪里" maxlength="64" disabled="{{editor.pending}}"
-          data-id="{{editor.id}}" data-field="to" bindinput="setField" />
-      </view>
-      <view class="form-field {{editor.validationErrors.vehicleCargo ? 'invalid' : ''}}">
-        <text>车型或货物</text>
-        <input value="{{editor.vehicleCargo}}" placeholder="选填" maxlength="120" disabled="{{editor.pending}}"
-          data-id="{{editor.id}}" data-field="vehicleCargo" bindinput="setField" />
-      </view>
+      <block wx:if="{{editor.active === 'vehicleCargo' || editor.active === 'date'}}"><include src="./assist.wxml" /></block>
       <view wx:if="{{editor.validationMessage}}" class="error">{{editor.validationMessage}}</view>
-      <view class="hint">入账时不登记收款。实际到账后请在账本中单独登记。</view>
-      <button wx:if="{{!editor.pending && !editor.needsDecision}}" class="ui-button link" bindtap="skipRow">跳过这笔</button>
+      <view class="spread edit-bottom">
+        <text class="hint">入账时不登记收款</text>
+        <button wx:if="{{!editor.pending && !editor.needsDecision}}" class="ui-button link" data-id="{{editor.id}}" bindtap="skipRow">跳过这笔</button>
+      </view>
     </view>
   </scroll-view>
-  <view class="edit-footer">
+  <view class="edit-footer row-actions">
     <block wx:if="{{editor.needsDecision}}">
-      <button class="ui-button action" bindtap="skipRow">同一笔，不再记</button>
-      <button class="ui-button action light" data-choice="distinct" bindtap="confirmRow">另跑了一趟，选中这笔</button>
+      <button class="ui-button action light" data-id="{{editor.id}}" bindtap="skipRow">同一笔，跳过</button>
+      <button class="ui-button action" data-choice="distinct" data-id="{{editor.id}}" bindtap="confirmAndNext">另跑一趟，选中</button>
     </block>
-    <button wx:else class="ui-button action" bindtap="confirmRow">确认并选中</button>
-    <button class="ui-button action grey" bindtap="closeEditor">稍后核对</button>
+    <block wx:else>
+      <button class="ui-button action grey" bindtap="closeEditor">稍后核对</button>
+      <button class="ui-button action" data-id="{{editor.id}}" bindtap="confirmAndNext">{{editor.link.count ? '确认修改 ' + (editor.link.count + 1) + ' 笔' + editor.link.label : editor.hasNext ? '确认并核对下一笔' : '确认并选中'}}</button>
+    </block>
   </view>
 </bottom-sheet>
 

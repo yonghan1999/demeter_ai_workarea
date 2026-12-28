@@ -1,5 +1,6 @@
 const storage = require('./ocr-storage');
 const review = require('../utils/ocr-review');
+const { checkOcrPhoto } = require('./ocr-quality');
 
 function state(status) {
   const s = String(status || '').toLowerCase();
@@ -261,7 +262,7 @@ module.exports = function ocrService(deps) {
   }
 
   return {
-    listOcrTasks, markOcrTasksViewed, listUnreadOcrTasks, createOcrTask, getOcrRecognitionHint,
+    listOcrTasks, markOcrTasksViewed, listUnreadOcrTasks, createOcrTask, getOcrRecognitionHint, checkOcrPhoto,
     getOcrTask, retryOcrTask, mergeOcrTask, saveOcrRows, addOcrRow, originalOcrImage, ocrImageInfo, releaseOcrImage: api.releaseImage
   };
 };

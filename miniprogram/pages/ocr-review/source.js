@@ -37,8 +37,19 @@ async function display(page, bills, row, box) {
     const info = await photo.info;
     if (!current()) return;
     const style = cropStyles(box, info);
-    if (style) page.setData({ rowPreview: { id: row.id, path, width: info.width, height: info.height, ...style }, rowNote: '' });
-    else page.setData({ rowNote: '无法单独截取这一笔，请查看整页' });
+    if (!style) {
+      page.setData({ rowNote: '无法单独截取这一笔，请查看整页' });
+      return;
+    }
+    if (!photo.crops) {
+      photo.crops = {};
+      for (const item of photo.task.bills) {
+        const other = sourceBox(item, photo.task);
+        if (other) photo.crops[item.id] = cropStyles(other, info);
+      }
+    }
+    page.setData({ rowPreview: { id: row.id, path, width: info.width, height: info.height, crops: photo.crops, ...style },
+      rowNote: '' });
   } catch (error) {
     if (!current()) return;
     const missing = error && (error.statusCode === 404 || error.statusCode === 410);
@@ -52,6 +63,13 @@ async function display(page, bills, row, box) {
 }
 
 module.exports = bills => ({
+  toggleMatchPhoto(event) {
+    const { editor, rowPreview } = this.data;
+    const id = event.currentTarget.dataset.id;
+    if (!editor || !editor.link || !rowPreview || !rowPreview.crops[id] || !this.sameOwner()) return;
+    this.setData({ editor: { ...editor, compareId: editor.compareId === id ? '' : id } });
+  },
+
   previewRow(row) {
     const box = sourceBox(row, this.context);
     const canViewOriginal = !row.manual && this.data.task && this.data.task.retained;

@@ -1,0 +1,36 @@
+<view wx:if="{{editor.choices.length}}" class="choices">
+  <text>{{editor.choiceTitle}}</text>
+  <button wx:for="{{editor.choices}}" wx:key="*this" class="ui-button chip trim {{item === editor[editor.active] ? 'picked' : ''}}"
+    data-id="{{editor.id}}" data-field="{{editor.active}}" data-value="{{item}}" bindtap="chooseWord">{{item}}</button>
+</view>
+<view wx:if="{{editor.link}}" class="sync-panel">
+  <view class="spread">
+    <view class="sync-detail">
+      <view class="sync-title">另有 {{editor.link.matches.length}} 笔{{editor.link.label}}相同</view>
+      <view class="change">
+        <text class="trim">{{editor.link.read}}</text><text>→</text><text class="trim">{{editor.link.value}}</text>
+      </view>
+    </view>
+    <button wx:if="{{editor.link.expanded && editor.link.available > 1}}" class="ui-button link" bindtap="toggleMatch">{{editor.link.count === editor.link.available ? '取消全选' : '全选'}}</button>
+  </view>
+  <view class="hint">勾选后一起改，其他字段不变，仍需逐笔核对。</view>
+  <button wx:if="{{editor.link.matches.length > 3}}" class="ui-button link" bindtap="toggleMatches">{{editor.link.expanded ? '收起明细' : '查看并选择 ›'}}　已选 {{editor.link.count}} 笔</button>
+  <view wx:if="{{editor.link.expanded}}" wx:for="{{editor.link.matches}}" wx:key="id" class="match">
+    <view class="spread">
+      <button class="ui-button match-row" disabled="{{!!item.error}}" data-id="{{item.id}}" bindtap="toggleMatch"
+        aria-label="{{(item.selected ? '取消修改第 ' : '一起修改第 ') + item.position + ' 笔'}}">
+        <view class="box {{item.selected ? 'checked' : ''}}">{{item.selected ? '✓' : ''}}</view>
+        <text>第 {{item.position}} 笔</text>
+        <text class="trim">{{item.route}}</text>
+        <text class="match-amount">{{item.amount}}</text>
+      </button>
+      <button wx:if="{{editor.link.matches.length > 3 && rowPreview && rowPreview.crops[item.id]}}"
+        class="ui-button link" data-id="{{item.id}}" bindtap="toggleMatchPhoto">{{editor.compareId === item.id ? '收起' : '对照'}}</button>
+    </view>
+    <view wx:if="{{item.error}}" class="error">{{item.error}}，请单独核对</view>
+    <view wx:if="{{rowPreview && rowPreview.crops[item.id] && (editor.link.matches.length <= 3 || editor.compareId === item.id)}}"
+      class="strip-frame" style="{{rowPreview.crops[item.id].frame}}" aria-label="手写原单第 {{item.position}} 笔">
+      <image src="{{rowPreview.path}}" mode="scaleToFill" style="{{rowPreview.crops[item.id].image}}" class="strip-image" />
+    </view>
+  </view>
+</view>
