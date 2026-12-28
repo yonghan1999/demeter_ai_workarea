@@ -17,4 +17,9 @@ while read -r path; do
     install -D -m 0555 "$path" "$root$path"
 done
 cp Dockerfile "$work/"
+if [ "${1:-}" = "--bundle" ]; then
+    # A remote daemon only receives this allowlisted context, never the checkout.
+    tar -C "$work" -czf "$2" Dockerfile rootfs
+    exit 0
+fi
 docker build --network=none -t "${DEMETER_IMAGE:-demeter-rust:local}" "$work"

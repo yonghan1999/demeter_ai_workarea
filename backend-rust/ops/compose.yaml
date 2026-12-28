@@ -1,0 +1,85 @@
+name: demeter-rust
+services:
+  postgres:
+    image: postgres:16-bookworm
+    pull_policy: never
+    restart: unless-stopped
+    env_file:
+      - path: ../../state/postgres.env
+        format: raw
+    environment:
+      POSTGRES_INITDB_ARGS: --auth-local=scram-sha-256 --auth-host=scram-sha-256 --encoding=UTF8
+      POSTGRES_DB: demeter
+    command:
+      - postgres
+      - -c
+      - listen_addresses=127.0.0.1
+      - -c
+      - shared_buffers=64MB
+      - -c
+      - work_mem=2MB
+      - -c
+      - maintenance_work_mem=32MB
+      - -c
+      - autovacuum_work_mem=16MB
+      - -c
+      - max_connections=24
+      - -c
+      - max_parallel_workers_per_gather=0
+      - -c
+      - log_min_error_statement=panic
+      - -c
+      - log_error_verbosity=terse
+    volumes:
+      - db:/var/lib/postgresql/data
+      - socket:/var/run/postgresql
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "demeter"]
+      interval: 15s
+      start_period: 20s
+      timeout: 4s
+      retries: 5
+    logging: &logs
+      driver: local
+      options: {max-size: 10m, max-file: "3"}
+  app:
+    image: demeter-rust:${RELEASE:?release required}
+    pull_policy: never
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    stop_signal: SIGINT
+    env_file:
+      - path: ../../state/app.env
+        format: raw
+    environment:
+      DEMETER_ROLE: single
+      DEMETER_ENV: production
+      DEMETER_WECHAT: real
+      DEMETER_OCR_PROVIDER: qwen
+      DEMETER_OCR_SHARED: "true"
+      DEMETER_OCR_ROOT: /images
+      DEMETER_MANAGEMENT: "127.0.0.1:3101"
+      DEMETER_JOBS_ENABLED: "false"
+      DEMETER_BIND: "127.0.0.1:3100"
+      TOKIO_WORKER_THREADS: "2"
+    volumes:
+      - socket:/var/run/postgresql:ro
+      - images:/images
+    healthcheck:
+      test: ["CMD", "/demeter", "probe"]
+      timeout: 12s
+      interval: 30s
+      start_interval: 3s
+      start_period: 20s
+      retries: 3
+    depends_on:
+      postgres: {condition: service_healthy}
+    logging: *logs
+volumes:
+  db:
+  socket:
+  images:
+    name: demeter-rust-images
+    external: true

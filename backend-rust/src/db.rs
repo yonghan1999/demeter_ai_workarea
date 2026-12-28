@@ -10,7 +10,7 @@ use sqlx::{
 };
 use std::time::Duration;
 
-pub async fn connect(options: PgConnectOptions, kind: Kind) -> Result<PgPool> {
+pub async fn connect(options: PgConnectOptions, kind: Kind, single: bool) -> Result<PgPool> {
     let options = options
         .disable_statement_logging()
         .application_name("demeter")
@@ -21,7 +21,11 @@ pub async fn connect(options: PgConnectOptions, kind: Kind) -> Result<PgPool> {
             ("idle_in_transaction_session_timeout", "10s"),
         ]);
     let db = PgPoolOptions::new()
-        .max_connections(8)
+        .max_connections(match (single, kind) {
+            (false, _) => 8,
+            (true, Kind::Api) => 4,
+            (true, _) => 2,
+        })
         .acquire_timeout(Duration::from_secs(4))
         .connect_with(options)
         .await?;

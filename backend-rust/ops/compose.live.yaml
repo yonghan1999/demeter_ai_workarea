@@ -1,0 +1,7 @@
+services:
+  app:
+    ports:
+      - "39217:3100"
+    environment:
+      DEMETER_BIND: "0.0.0.0:3100"
+      DEMETER_JOBS_ENABLED: "true"

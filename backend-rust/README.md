@@ -1,6 +1,6 @@
-# Demeter Rust 单体 · 阶段 3
+# Demeter Rust 单体
 
-一个 Cargo 包，业务进程为 `demeter`。生产使用独立 PostgreSQL、微信换码、OCR 共享私有卷和 Worker 侧 Qwen。仓库中的 Java 仅用于协议对照。此阶段不连接原 MySQL，不导入存量数据或旧会话，不切换入口。
+一个 Cargo 包，业务程序为 `demeter`。小型部署使用[单进程部署说明](ops/SINGLE.md)，由 Rust 在同一进程执行 API、OCR Worker 和维护任务，另一个容器运行 PostgreSQL。单独运行各角色的配置仍然可用。Java 用于协议对照，旧 MySQL 仅在一次性迁移中使用。
 
 ## 在本地跑通账务流程
 
@@ -134,9 +134,11 @@ scripts/flyway.sh validate
 
 `db/migration` 从 V1 开始，只追加。迁移前校验，禁止 clean、自动基线和乱序执行。独立 validate 校验历史记录及校验和。健康检查不能代替 Flyway。业务进程不建表、不执行迁移、无历史表写权限。部署流水线须先独立完成迁移和校验。
 
-未来人工导入要先明确 AppID、OpenID 与账本的绑定。可显式指定 tenants.tenant_id 和 accounts.id，账单和流水也支持显式数字 ID。按租户建立 bill_sequences 并对齐编号，校正各 identity 序列，校验未冲正余额、关联和公开标识。未知绑定始终新建独立租户。不要导入旧会话或把旧系统的指纹直接当成本系统幂等记录。切换前需核对仍在客户端等待重试的旧命令，避免跨系统再次入账。这里未实现或执行导入。
+首次导入见[迁移与核对规则](ops/CUTOVER.md)和[单进程部署说明](ops/SINGLE.md)。迁移工具只对空库执行，保留租户、微信身份、账单、流水和 OCR 关联，校正编号和序列。旧会话不导入。先核清客户端未决命令，保留已结清命令的原键以防重复入账。
 
 ## 业务配置与运维
+
+下文按角色分进程说明。`DEMETER_ROLE=single` 共用进程和管理探针，各角色仍使用独立的数据库身份。单进程额外配置、监听地址和权限取舍见 [SINGLE.md](ops/SINGLE.md)。
 
 所有生产角色还需分别注入至少 32 个可见 ASCII 字符的随机 DEMETER_MANAGEMENT_TOKEN，探针客户端使用 Authorization Bearer 头。管理地址必须是独立回环端口。生产配置默认生效，开发替身只限隔离沙箱。API 只接收自身配置。通过密钥管理设施提供 DEMETER_DATABASE_URL、WECHAT_APP_ID、WECHAT_APP_SECRET，禁止输出实际值。连接串形式为 `postgresql://demeter_runner@db.example.invalid:5432/demeter_rust?sslmode=verify-full`，按环境注入认证和信任根。
 
@@ -240,6 +242,7 @@ export CARGO_BUILD_JOBS=2 CARGO_PROFILE_DEV_DEBUG=0
 cargo fmt --check
 cargo clippy --all-targets --all-features -- -D warnings
 cargo test --all-features
+python3 -B -m unittest discover -s ops -p '*_test.py'
 scripts/sandbox.sh test
 scripts/sandbox.sh migration
 scripts/sandbox.sh restore
@@ -258,4 +261,4 @@ git diff --check
 - `tests/diff.py` 逐请求比较 180 个合成场景。动态映射用户、租户、账单、流水和会话，校验时间关联、字段类型、空值省略、状态码、错误文案、Location、ETag、请求追踪和禁缓存。覆盖登录及续期、建单、分页、编辑、收款、冲正、跨租户、重放、退出和错误分支。H2 对照只说明 Java HTTP 行为，不能验证数据库锁。
 - 本次仓库与附件缺少 `docs/RUST_MONOLITH_MIGRATION.md`、`docs/samples/rust-api-baseline.json` 和 `docs/samples/rust-ledger-prototype.sql`。无法逐条核对设计文本、原型或回放原 1–52 步。已按需求中给出的第 25、26、29 步语义分别验证旧编辑快照、原创建的当前实体和原收款的当前实体。第 1–24、27–28、30–52 步的原始内容与适用性未知。180 项合成对照独立计数。
 
-详见 [覆盖清单](COVERAGE.md)。对照脚本还需要 Node.js 22+，使用原小程序服务连接 Rust 回环实例测试草稿和筛选导出。管理与维护的覆盖项和差异也列在清单中。没有做真机、真实微信、生产网络或切换验证。
+详见 [覆盖清单](COVERAGE.md)。对照脚本还需要 Node.js 22+，使用原小程序服务连接 Rust 回环实例测试草稿和筛选导出。管理与维护的覆盖项和差异也列在清单中。自动化检查不覆盖真机、真实微信或生产网络，需要单独记录切换验证结果。
