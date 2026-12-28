@@ -28,8 +28,17 @@
 返回且仅返回 JSON，不要 Markdown。字段名和值类型必须严格一致：
 {"paperTotal":number|null,"paperCount":integer|null,"bills":[{"shipper":string|null,"vehicleCargo":string|null,"date":"yyyy-MM-dd"|null,
 "from":string|null,"to":string|null,"amount":number|null,"status":"UNPAID",
+"rowBox":[integer,integer,integer,integer]|null,"rowBoxConfidence":number|null,
 "confidence":number,"fieldConfidences":{"shipper":number,"vehicleCargo":number,"date":number,
 "from":number,"to":number,"amount":number}}]}
+
+rowBox 是供人核对的本趟手写原文外接框，格式为 [左,上,右,下]。以整张输入图片左上角为
+原点，横纵分别按图片全宽、全高归一化到 0 至 1000 的整数。不要用像素、表格内部坐标、
+裁剪后或自行旋转后的坐标。框住同一趟的全部文字，留少量空白，不含表头和相邻趟次。
+只框纸上这笔的实际范围，不为跨行共用的日期或标题扩大范围。禁止按行号均分图片。
+rowBoxConfidence 是定位可信度（0 到 1），与字是否认得清分开判断，不能提高其他字段分数。
+能确定行但读不清文字时，仍可给出框。若斜拍、跨行、重叠等情况使本趟无法单独框准，
+请将这两个定位字段填 null，保留这笔记录。
 
 每个非空核心字段都必须有独立 fieldConfidences（0 到 1），不要默认所有字段相同。from 和
 vehicleCargo 的 fieldConfidences 必须同时反映字形可读性和列/行对齐确定性；如果列归属

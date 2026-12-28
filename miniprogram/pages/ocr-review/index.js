@@ -13,6 +13,7 @@ function taskState(task) {
 Page(withSystemLayout({
   ...require('./entries')(billService),
   ...require('./editor')(billService),
+  ...require('./source')(billService),
   data: {
     id: '', task: null, reviewBills: [], selectedIds: [], total: '¥0.00',
     loading: true, loadFailed: false, processing: false, retryable: false, retrying: false, failedImage: false,
@@ -20,7 +21,8 @@ Page(withSystemLayout({
     merging: false, mergeDisabled: true, mergeText: '', mergeNotice: '',
     duplicateCount: 0, skippedCount: 0, bookedCount: 0,
     remaining: 0, allText: '选中可入账项', receipt: null, editor: null,
-    dateRange: null, undoAvailable: false, imagePath: '', imageLoading: false, draftError: ''
+    dateRange: null, undoAvailable: false, imagePath: '', imageLoading: false, draftError: '',
+    rowPreview: null, rowNote: '', marker: ''
   },
 
   async onLoad(options) {
@@ -49,7 +51,7 @@ Page(withSystemLayout({
   sameOwner() {
     if (!this.owner || this.owner === billService.currentActorId()) return true;
     this.reviewLoadSeq += 1;
-    this.closeImage();
+    this.releasePhoto();
     clearTimeout(this.timer);
     this.context = null;
     this.beforeEdit = null;
@@ -68,11 +70,14 @@ Page(withSystemLayout({
     this.active = true;
     if (!this.sameOwner()) return;
     if (this.data.processing || this.returnToReview) return this.retryLoad();
+    if (this.data.editor && !this.data.imagePath && !this.data.rowPreview && !this.data.imageLoading) {
+      return this.previewRow(this.data.editor);
+    }
   },
 
   onHide() {
     this.active = false;
-    this.closeImage();
+    this.releasePhoto();
     clearTimeout(this.timer);
   },
 
@@ -146,6 +151,7 @@ Page(withSystemLayout({
 
   retryLoad() {
     clearTimeout(this.timer);
+    this.releasePhoto();
     if (!this.data.id) return this.onLoad({});
     this.reviewLoadSeq += 1;
     this.setData({ loading: true, loadFailed: false, task: null, editor: null, receipt: null, dateRange: null });
@@ -210,6 +216,7 @@ Page(withSystemLayout({
   },
 
   removeMergedBills(ids) {
+    if (this.photo) this.releasePhoto();
     this.undoStack = [];
     const merged = new Set(ids);
     const rows = this.data.reviewBills.filter(row => !merged.has(row.id));

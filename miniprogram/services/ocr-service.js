@@ -254,8 +254,14 @@ module.exports = function ocrService(deps) {
     return path;
   }
 
+  function ocrImageInfo(path) {
+    return new Promise((resolve, reject) => {
+      wx.getImageInfo({ src: path, success: resolve, fail: reject });
+    });
+  }
+
   return {
     listOcrTasks, markOcrTasksViewed, listUnreadOcrTasks, createOcrTask, getOcrRecognitionHint,
-    getOcrTask, retryOcrTask, mergeOcrTask, saveOcrRows, addOcrRow, originalOcrImage, releaseOcrImage: api.releaseImage
+    getOcrTask, retryOcrTask, mergeOcrTask, saveOcrRows, addOcrRow, originalOcrImage, ocrImageInfo, releaseOcrImage: api.releaseImage
   };
 };

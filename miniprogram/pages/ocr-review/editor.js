@@ -26,7 +26,7 @@ function datePreview(data, range) {
 
 module.exports = bills => ({
   editRow(event) {
-    this.openEditor(eventId(event));
+    return this.openEditor(eventId(event));
   },
 
   openEditor(id) {
@@ -35,10 +35,11 @@ module.exports = bills => ({
     if (!row || row.skipped) return;
     this.beforeEdit = this.data.reviewBills;
     this.setData({ editor: editorState(row, this.data.reviewBills) });
+    return this.previewRow(row);
   },
 
   closeEditor() {
-    if (this.data.imageLoading) this.closeImage();
+    this.releasePhoto();
     this.beforeEdit = null;
     this.setData({ editor: null, dateRange: null });
   },
@@ -146,38 +147,5 @@ module.exports = bills => ({
       ? { ...row, date: range.date, edited: true, checked: false, distinct: false, selected: false } : row);
     this.applyReviewBills(review.inspectRows(rows, this.context.history, this.context.incomplete));
     this.closeEditor();
-  },
-
-  async original() {
-    if (this.data.imageLoading || !this.context || !this.sameOwner() || !this.data.task.retained) return;
-    this.imageSeq = (this.imageSeq || 0) + 1;
-    const seq = this.imageSeq;
-    this.setData({ imageLoading: true });
-    try {
-      const path = await bills.originalOcrImage(this.context);
-      if (this.imageSeq !== seq || !this.active || !this.sameOwner()) {
-        bills.releaseOcrImage(path);
-        return;
-      }
-      this.setData({ imagePath: path });
-    } catch (error) {
-      if (this.imageSeq !== seq || !this.sameOwner()) return;
-      const missing = [404, 410].includes(error.statusCode);
-      if (missing) this.setData({ task: { ...this.data.task, retained: false } });
-      wx.showToast({ title: missing ? '原图已不可用' : '原图暂时无法打开，请稍后重试', icon: 'none' });
-    } finally {
-      if (this.imageSeq === seq) this.setData({ imageLoading: false });
-    }
-  },
-
-  closeImage() {
-    this.imageSeq = (this.imageSeq || 0) + 1;
-    if (this.data.imagePath) bills.releaseOcrImage(this.data.imagePath);
-    if (this.data.imagePath || this.data.imageLoading) this.setData({ imagePath: '', imageLoading: false });
-  },
-
-  badImage() {
-    this.closeImage();
-    wx.showToast({ title: '无法显示原图，请重新拍摄', icon: 'none' });
   }
 });

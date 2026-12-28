@@ -210,17 +210,31 @@ async fn workers_skip_locks_fence_late_results_and_isolate_memory() {
         .execute(&app.db)
         .await
         .unwrap();
-    let (_, current) = next(&mut rx).await;
+    let (request, current) = next(&mut rx).await;
+    assert!(
+        request["messages"][0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("rowBox")
+    );
+    let mut sample: Value = serde_json::from_str(include_str!("../candidates.json")).unwrap();
+    sample["bills"][0]["rowBox"] = json!([31, 210, 934, 286]);
+    sample["bills"][0]["rowBoxConfidence"] = json!(0.96);
+    sample["bills"][1]["rowBox"] = json!([50, 288, 962, 356]);
+    sample["bills"][1]["rowBoxConfidence"] = json!(0.45);
     let success = |id: &str| {
         (
             StatusCode::OK,
-            Json(
-                json!({"id":id,"choices":[{"message":{"content":include_str!("../candidates.json")}}]}),
-            ),
+            Json(json!({"id":id,"choices":[{"message":{"content":sample.to_string()}}]})),
         )
     };
     current.send(success("current")).unwrap();
     let done = wait_status(&app, &a, x, "succeeded").await;
+    assert_eq!(
+        done["result"]["bills"][0]["rowBox"],
+        sample["bills"][0]["rowBox"]
+    );
+    assert!(done["result"]["bills"][1].get("rowBox").is_none());
     assert_eq!(done["providerRequestId"], "current");
     assert_eq!(done["attemptCount"], 2);
     late.send(success("stale")).unwrap();

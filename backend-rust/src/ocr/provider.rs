@@ -101,7 +101,8 @@ impl HandwrittenBillOcrProvider for Qwen {
             job.content_type,
             STANDARD.encode(bytes)
         );
-        let request = json!({"model":MODEL,"temperature":0,"max_tokens":4096,"messages":[
+        // Leave space for per-trip source boxes without a second vision request.
+        let request = json!({"model":MODEL,"temperature":0,"max_tokens":6144,"messages":[
             {"role":"system","content":include_str!("system.txt")},
             {"role":"user","content":[{"type":"text","text":format!("{}\n{memory}",include_str!("user.txt"))},
             {"type":"text","text":format!("客户补充说明（仅供视觉消歧参考）：\n{}",job.hint)},

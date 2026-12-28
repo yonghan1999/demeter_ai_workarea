@@ -87,11 +87,17 @@ pub(super) fn response(response: Value, id: &str) -> Recognition {
         reason if reason == "length" => true,
         _ => return Err(Failure::Invalid),
     };
-    let bills = rows
+    let mut bills = rows
         .iter()
         .enumerate()
         .map(|(i, v)| candidate(v, id, i + 1, incomplete))
         .collect::<Result<Vec<_>, _>>()?;
+    let paper_count = obj["paperCount"]
+        .as_u64()
+        .filter(|n| (1..=9999).contains(n));
+    if !incomplete && paper_count.is_none_or(|n| n == rows.len() as u64) {
+        attach_row_boxes(rows, &mut bills);
+    }
     let mut result = json!({"provider":MODEL,"bills":bills});
     if incomplete {
         result["incomplete"] = json!(true)
@@ -101,7 +107,7 @@ pub(super) fn response(response: Value, id: &str) -> Recognition {
     if let Some(n) = amount(&obj["paperTotal"]) {
         result["paperTotal"] = Value::Number(n);
     }
-    if let Some(count @ 1..=9999) = obj["paperCount"].as_u64() {
+    if let Some(count) = paper_count {
         result["paperCount"] = json!(count);
     }
     if let Some(request) = text(&response["id"], 160)? {
@@ -111,6 +117,50 @@ pub(super) fn response(response: Value, id: &str) -> Recognition {
         return Err(Failure::Invalid);
     }
     Ok(result)
+}
+
+// Geometry is advisory. A bad location must never remove, reorder, mark as
+// checked, or change the recognition confidence of a bill.
+fn row_box(v: &Value) -> Option<[u64; 4]> {
+    if !(0.85..=1.0).contains(&v["rowBoxConfidence"].as_f64()?) {
+        return None;
+    }
+    let [x1, y1, x2, y2] = v["rowBox"].as_array()?.as_slice() else {
+        return None;
+    };
+    let (l, t, r, b) = (x1.as_u64()?, y1.as_u64()?, x2.as_u64()?, y2.as_u64()?);
+    // Units are thousandths of the whole image, not pixels. Reject tiny
+    // fragments and page-sized rectangles rather than guessing a repair.
+    (r <= 1000 && b <= 1000 && r.checked_sub(l)? >= 100 && (5..=350).contains(&b.checked_sub(t)?))
+        .then_some([l, t, r, b])
+}
+
+fn attach_row_boxes(rows: &[Value], bills: &mut [Value]) {
+    let boxes: Vec<_> = rows.iter().map(row_box).collect();
+    let mut ambiguous = vec![false; rows.len()];
+    for (i, first) in boxes.iter().enumerate() {
+        let Some([l, t, r, b]) = *first else { continue };
+        for (j, other) in boxes.iter().enumerate().skip(i + 1) {
+            let Some([left, top, right, bottom]) = *other else {
+                continue;
+            };
+            if r <= left || right <= l {
+                continue;
+            }
+            // The prompt requires top-to-bottom order. Allow narrow margins
+            // but suppress both boxes if over a third of either row overlaps.
+            let overlap = b.min(bottom).saturating_sub(t.max(top));
+            if top <= t || 3 * overlap > (b - t).min(bottom - top) {
+                ambiguous[i] = true;
+                ambiguous[j] = true;
+            }
+        }
+    }
+    for (i, coords) in boxes.into_iter().enumerate() {
+        if let Some(coords) = coords.filter(|_| !ambiguous[i]) {
+            bills[i]["rowBox"] = json!(coords);
+        }
+    }
 }
 
 fn candidate(v: &Value, id: &str, index: usize, incomplete: bool) -> Recognition {
@@ -230,6 +280,86 @@ mod tests {
             "id",
         )
     }
+    #[test]
+    fn source_boxes_are_independent_of_text_scores_and_never_shift_row_slots() {
+        let rows = json!([
+            {"rowBox":[0,80,902,120], "rowBoxConfidence":0.85, "shipper":null},
+            {"shipper":"空框"},
+            {"rowBox":[75,815,1000,891], "rowBoxConfidence":0.98, "amount":18}
+        ]);
+        let page = parse(rows.clone(), "stop").unwrap();
+        let bills = &page["bills"];
+        assert_eq!(bills[0]["rowBox"], rows[0]["rowBox"]);
+        assert!(bills[0]["shipper"].is_null());
+        assert_eq!(bills[0]["confidence"], 0.60);
+        assert!(bills[1].get("rowBox").is_none());
+        assert_eq!(bills[2]["externalId"], "id-3");
+        assert_eq!(bills[2]["rowBox"], rows[2]["rowBox"]);
+        assert!(bills[2].get("rowBoxConfidence").is_none());
+        let cut = parse(rows.clone(), "length").unwrap();
+        let count_mismatch = response(
+            json!({"choices":[{"message":{"content":json!({"bills":rows, "paperCount":4}).to_string()}}]}),
+            "id",
+        )
+        .unwrap();
+        for page in [cut, count_mismatch] {
+            assert!(
+                page["bills"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|r| r.get("rowBox").is_none())
+            );
+            assert_eq!(page["bills"][2]["amount"].to_string(), "18.00");
+        }
+    }
+
+    #[test]
+    fn invalid_positions_only_disable_the_preview() {
+        for invalid in [
+            json!(null),
+            json!({}),
+            json!([10, 120, 960]),
+            json!([10, 100, 910, 110, 0]),
+            json!([-1, 80, 900, 110]),
+            json!([0, 400, 1001, 450]),
+            json!([10, 950, 980, 1050]),
+            json!([10, 0.1, 980, 0.2]),
+            json!([10, "100", 980, 120]),
+            json!([10, 100, 980, 100]),
+            json!([860, 120, 700, 230]),
+            json!([10, 180, 980, 130]),
+            json!([0, 0, 1000, 1000]),
+            json!([0, 0, 10, 40]),
+            json!([0, 0, 18446744073709551615u64, 20]),
+        ] {
+            let row = json!({"rowBox":invalid,"rowBoxConfidence":1,"shipper":"试验"});
+            let page = parse(json!([row]), "stop").unwrap();
+            assert_eq!(page["bills"][0]["shipper"], "试验");
+            assert!(page["bills"][0].get("rowBox").is_none(), "{invalid}");
+        }
+        for score in [json!(null), json!(0.84), json!(1.1), json!("1")] {
+            assert!(
+                row_box(&json!({"rowBox":[35,123,870,168],"rowBoxConfidence":score})).is_none()
+            );
+        }
+    }
+
+    #[test]
+    fn ambiguous_rows_fall_back_without_hiding_unrelated_rows() {
+        for second in [[60, 198, 940, 260], [60, 170, 940, 210], [60, 25, 940, 65]] {
+            let rows = json!([
+                {"rowBox":[40,150,950,220],"rowBoxConfidence":1},
+                {"rowBox":second,"rowBoxConfidence":1},
+                {"rowBox":[20,470,900,500],"rowBoxConfidence":1}
+            ]);
+            let page = parse(rows, "stop").unwrap();
+            assert!(page["bills"][0].get("rowBox").is_none());
+            assert!(page["bills"][1].get("rowBox").is_none());
+            assert_eq!(page["bills"][2]["rowBox"], json!([20, 470, 900, 500]));
+        }
+    }
+
     #[test]
     fn damaged_fields_keep_their_slot_and_cannot_authorize_payment() {
         let result=parse(json!([

@@ -3,10 +3,22 @@
   safe-style="{{systemLayout.bottomSafeStyle}}" bind:close="closeEditor">
   <scroll-view scroll-y class="editor-scroll">
     <view class="edit-content">
-      <view class="spread">
+      <view wx:if="{{!rowPreview}}" class="spread">
         <view class="heading trim">{{editor.shipper || '待补托运人'}}</view>
-        <button class="ui-button link" disabled="{{!task.retained || imageLoading}}" bindtap="original">{{task.retained ? '看原单 ›' : '原图不可用'}}</button>
+        <button class="ui-button link" disabled="{{!task.retained || imageLoading}}" bindtap="original">{{task.retained ? '看整页 ›' : '原图不可用'}}</button>
       </view>
+      <view wx:if="{{rowPreview && rowPreview.id === editor.id}}" class="source-strip" bindtap="original"
+        aria-role="button" aria-label="查看第 {{editor.position}} 笔所在的完整原单">
+        <view class="spread strip-label">
+          <text>手写原单 · 第 {{editor.position}} 笔</text>
+          <text class="blue">看整页 ›</text>
+        </view>
+        <view class="strip-frame" style="{{rowPreview.frame}}">
+          <image src="{{rowPreview.path}}" mode="scaleToFill" style="{{rowPreview.image}}"
+            class="strip-image" data-id="{{rowPreview.id}}" binderror="badPreview" />
+        </view>
+      </view>
+      <view wx:elif="{{rowNote && task.retained}}" class="strip-note">{{rowNote}}</view>
       <view wx:if="{{editor.pending}}" class="notice">上次提交结果未知。请核对首次内容，继续入账只会确认同一笔。</view>
       <view wx:elif="{{editor.issues}}" class="warn">{{editor.issues}}</view>
       <view wx:if="{{editor.match}}" class="comparison">
@@ -100,7 +112,8 @@
   </view>
   <movable-area class="photo-area" scale-area>
     <movable-view class="photo" direction="all" scale scale-min="1" scale-max="5">
-      <image class="photo" mode="aspectFit" src="{{imagePath}}" binderror="badImage" />
+      <image class="photo" mode="aspectFit" src="{{imagePath}}" bindload="markOriginal" binderror="badImage" />
+      <view wx:if="{{marker}}" class="source-marker" style="{{marker}}"></view>
     </movable-view>
   </movable-area>
   <view class="caption">{{editor ? '第 ' + editor.position + ' 笔 · ' + (editor.shipper || '待核对') : '原单'}}　双指缩放查看</view>

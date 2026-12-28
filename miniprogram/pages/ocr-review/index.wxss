@@ -74,6 +74,11 @@ page, .review-page { background: #f3f6fa; color: #121d36; }
 .error { margin: 14rpx 0; color: #b83430; font-size: 25rpx; }
 .editor-scroll { flex: 1; min-height: 0; height: 0; background: #fff; }
 .edit-content { padding: 12rpx 24rpx 30rpx; line-height: 1.6; overflow-wrap: anywhere; }
+.source-strip, .strip-note { margin: 0 0 20rpx; border-radius: 20rpx; background: #f3f6fa; padding: 16rpx; }
+.strip-label, .strip-note { color: #5c6a80; font-size: 25rpx; line-height: 1.6; }
+.strip-label { margin-bottom: 12rpx; }
+.strip-frame { position: relative; width: 100%; height: 0; overflow: hidden; background: #fff; border-radius: 10rpx; }
+.strip-image { position: absolute; max-width: none; max-height: none; display: block; }
 .comparison { font-size: 27rpx; padding: 20rpx 24rpx; border-radius: 28rpx; margin: 18rpx 0; background: #f3f6fa; }
 .peer, .balances { border-top: 1rpx solid #dfe6ef; margin-top: 18rpx; padding-top: 18rpx; }
 .balances { flex-wrap: wrap; }
@@ -89,4 +94,5 @@ page, .review-page { background: #f3f6fa; color: #121d36; }
 .ui-button.close-image { line-height: 64rpx; height: 64rpx; width: 148rpx; }
 .photo-area { width: 100%; flex: 1; height: 0; overflow: hidden; }
 .photo { width: 100%; height: 100%; }
+.source-marker { position: absolute; border: 3rpx solid #f7ad21; box-shadow: 0 0 0 2000rpx rgba(16, 23, 38, .34); pointer-events: none; }
 .caption { text-align: center; padding: 28rpx; max-height: 160rpx; overflow: hidden; }
