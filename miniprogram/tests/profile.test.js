@@ -160,3 +160,20 @@ test('failed profile loading can retry and stale responses cannot repopulate a h
     assert.equal(context.page.user, null);
   } finally { context.restore(); }
 });
+
+test('profile confirmation shows the saved name until the user starts another edit', async () => {
+  const context = pageFixture({
+    getProfile: async () => ({ displayName: '微信用户' }),
+    saveNickname: async name => ({ displayName: name })
+  });
+  try {
+    await context.page.onShow();
+    await context.page.saveNickname({ detail: { value: { nickname: '王师傅' } } });
+    assert.equal(context.page.data.saved, true);
+    assert.equal(context.page.data.displayName, '王师傅');
+    context.page.onNicknameInput({ detail: { value: '张师傅' } });
+    assert.equal(context.page.data.saved, false);
+    assert.equal(context.page.data.nickname, '张师傅');
+    assert.equal(context.page.data.displayName, '王师傅');
+  } finally { context.restore(); }
+});

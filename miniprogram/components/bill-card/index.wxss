@@ -1,249 +1,36 @@
 @import "../../styles/button.wxss";
-
+.wrap { position: relative; overflow: hidden; }
 .bill-card {
-  position: relative;
-  display: flex;
-  width: 100%;
-  overflow: hidden;
-  border: 0;
-  border-left: 5rpx solid transparent;
-  min-height: 296rpx;
-  border-radius: 34rpx;
-  background: #ffffff;
-  box-shadow: 0 2rpx 12rpx rgba(17, 32, 80, 0.07);
+  position: relative; display: flex; align-items: center; width: 100%;
+  box-sizing: border-box; background: #fff; color: #121d36;
+  min-height: 122px; padding: 18px 0; border-bottom: 1px solid #e3e8ef;
+  transition: transform .16s;
 }
-
-.bill-card.paid { border-left-color: #27a550; }
-.bill-card.partially_paid { border-left-color: #d58a00; }
-.bill-card.unpaid,
-.bill-card.overdue { border-left-color: #e87a0a; }
-
-.bill-card.selected {
-  border: 3rpx solid #174fc4;
-  border-left-width: 5rpx;
-  background: #f7f9ff;
+.shifted { transform: translateX(-76px); }
+.ui-button.remove { position: absolute; top: 0; bottom: 0; right: 0; width: 76px; background: #c63830; color: #fff; }
+.body { flex: 1; min-width: 0; }
+.row { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.trim { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.top { line-height: 27px; font-weight: 700; font-size: 18px; }
+.amount { flex: none; font: bold 21px/27px Arial, sans-serif; }
+.amount.long { font-size: 17px; }
+.middle { margin-top: 3px; font-size: 15px; line-height: 21px; }
+.arrow { margin: 0 9px; }
+.status { flex: none; font-size: 13px; color: #5c6a80; }
+.status.paid { color: #08795c; }
+.status.partially_paid { color: #a1470e; }
+.meta { height: 32px; margin-top: 2px; color: #5c6a80; font-size: 13px; align-items: flex-start; line-height: 25px; }
+.ui-button.payment {
+  flex: none; width: 81px; height: 32px; line-height: 32px; border-radius: 9px;
+  background: #eaf0ff; color: #244fe5; font-size: 14px; font-weight: 700;
 }
-
-.body {
-  flex: 1;
-  min-width: 0;
-  padding: 27rpx 30rpx 0;
-}
-
-.bill-card.compact .body { padding: 26rpx 26rpx 0; }
-
-.check {
-  position: absolute;
-  top: 50%;
-  left: 21rpx;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex: none;
-  width: 44rpx;
-  height: 44rpx;
-  margin: -22rpx 0 0;
-  border: 3rpx solid #c5cfe0;
-  border-radius: 50%;
-  color: #ffffff;
-  font-size: 22rpx;
-  font-weight: 800;
-}
-
-.selected .check {
-  border-color: #174fc4;
-  background: #174fc4;
-}
-
-.selectable .body { padding-left: 91rpx; }
-
-.top-row {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 20rpx;
-}
-
-.shipper {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  color: #13203b;
-  font-size: 29rpx;
-  font-weight: 800;
-  line-height: 48rpx;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.amount-block {
-  flex: none;
-  text-align: right;
-}
-
-.amount {
-  color: #164bb8;
-  font-size: 38rpx;
-  font-weight: 800;
-  line-height: 48rpx;
-}
-
-.paid .amount { color: #17833e; }
-.partially_paid .amount { color: #b06a00; }
-
-.amount-label {
-  margin-top: 2rpx;
-  color: #a7b4c8;
-  font-size: 21rpx;
-  line-height: 30rpx;
-}
-
-.status-row {
-  display: flex;
-  align-items: center;
-  gap: 16rpx;
-  margin-top: 8rpx;
-}
-
-.status-details {
-  display: flex;
-  align-items: center;
-  flex: 1;
-  min-width: 0;
-  flex-wrap: wrap;
-  gap: 10rpx 16rpx;
-}
-
-.partial-balance { color: #9a6500; font-size: 20rpx; font-weight: 700; line-height: 1.5; }
-
-.ui-button.payment-button {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex: none;
-  width: 232rpx;
-  height: 88rpx;
-  min-height: 44px;
-  border-radius: 24rpx;
-  background: #eef3ff;
-  padding: 0 16rpx;
-  color: #174fc4;
-  font-size: 24rpx;
-  font-weight: 700;
-  line-height: 1.4;
-}
-
-.status-pill {
-  display: flex;
-  align-items: center;
-  flex: none;
-  gap: 9rpx;
-  min-height: 46rpx;
-  border-radius: 999rpx;
-  padding: 3rpx 17rpx;
-  font-size: 21rpx;
-  font-weight: 700;
-  line-height: 36rpx;
-}
-
-.status-dot {
-  flex: none;
-  width: 12rpx;
-  height: 12rpx;
-  border-radius: 50%;
-  background: currentColor;
-}
-
-.status-pill.unpaid,
-.status-pill.overdue {
-  background: #fff4ec;
-  color: #b55800;
-}
-
-.status-pill.paid {
-  background: #e8f7ee;
-  color: #1a7a38;
-}
-
-.status-pill.partially_paid {
-  background: #fff7df;
-  color: #9a6500;
-}
-
-.summary-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 18rpx;
-  min-height: 76rpx;
-  margin-top: 8rpx;
-  border-top: 1rpx solid #e9edf4;
-}
-
-.route {
-  display: flex;
-  align-items: center;
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  color: #3d577d;
-  font-size: 27rpx;
-  font-weight: 700;
-  white-space: nowrap;
-}
-
-.route-pin {
-  flex: none;
-  width: 28rpx;
-  height: 28rpx;
-  margin-right: 12rpx;
-}
-
-.arrow {
-  margin: 0 12rpx;
-  color: #b8c4d5;
-}
-
-.trip-meta {
-  display: flex;
-  align-items: center;
-  flex: none;
-  color: #9bacc3;
-  font-size: 22rpx;
-  font-weight: 600;
-  white-space: nowrap;
-}
-
-.vehicle {
-  max-width: 140rpx;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.meta-dot {
-  margin: 0 17rpx;
-  color: #cbd4e1;
-}
-
-.code {
-  height: 52rpx;
-  margin: 0 -30rpx;
-  border-top: 1rpx solid #f0f2f6;
-  padding: 17rpx 30rpx 0;
-  color: #b6c3d5;
-  font-size: 18rpx;
-  font-weight: 700;
-  letter-spacing: 0;
-  line-height: 24rpx;
-}
-
-.compact .code {
-  margin-right: -26rpx;
-  margin-left: -26rpx;
-  padding-right: 26rpx;
-  padding-left: 26rpx;
-}
-
-.mono {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-}
+.selectable { min-height: 85px; border: 0; border-radius: 14px; padding: 12px 15px 16px 13px; margin-bottom: 7px; }
+.selectable .middle { margin-top: 5px; color: #5c6a80; font-size: 13px; }
+.selectable .top { font-size: 16px; }
+.selectable .amount { font-size: 17px; }
+.selectable .status.partially_paid { color: #5c6a80; }
+.check { box-sizing: border-box; width: 22px; height: 22px; border: 1.5px solid #a3b0c4; border-radius: 7px; margin-right: 14px; }
+.check image { display: block; width: 16px; height: 16px; margin: 1px auto; }
+.selected { background: #eaf0ff; }
+.selected .check { background: #244fe5; border-color: #244fe5; }
+@media (max-width: 359px) { .status { font-size: 12px; } .arrow { margin: 0 4px; } .amount { font-size: 18px; } }

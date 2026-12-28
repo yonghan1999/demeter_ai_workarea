@@ -5,7 +5,7 @@ const { withSystemLayout, safeBack } = require('../../utils/system');
 Page(withSystemLayout({
   data: {
     imagePath: '', recognitionHint: '', remember: false, recognitionHintLoading: true,
-    hintOpen: false, checking: false, qualityWarning: '',
+    hintOpen: false, checking: false, qualityWarning: '', qualityOk: false,
     submitting: false, cameraDenied: false, errorMessage: '', uploadProgress: 0, blocked: false
   },
 
@@ -35,7 +35,7 @@ Page(withSystemLayout({
     this.uploadTask = null;
     this.photoSeq++;
     this.setData({ imagePath: '', recognitionHint: '', hintOpen: false, remember: false, submitting: false, blocked: true,
-      qualityWarning: '', checking: false,
+      qualityWarning: '', qualityOk: false, checking: false,
       errorMessage: '登录账号已变化，请重新打开页面' });
     return false;
   },
@@ -77,18 +77,18 @@ Page(withSystemLayout({
   async checkPhoto(file) {
     const seq = ++this.photoSeq;
     if (file.size > 10 * 1024 * 1024) {
-      this.setData({ imagePath: '', checking: false, qualityWarning: '',
+      this.setData({ imagePath: '', checking: false, qualityWarning: '', qualityOk: false,
         errorMessage: '图片超过 10 MB，请从相册选择较小的原图或分开拍摄。' });
       return;
     }
-    this.setData({ imagePath: file.tempFilePath, checking: true, qualityWarning: '',
+    this.setData({ imagePath: file.tempFilePath, checking: true, qualityWarning: '', qualityOk: false,
       cameraDenied: false, errorMessage: '', uploadProgress: 0 });
     const cancelled = () => this.disposed || seq !== this.photoSeq;
     const quality = await billService.checkOcrPhoto(file.tempFilePath, cancelled);
     if (cancelled() || !this.sameOwner()) return;
     const qualityWarning = quality === 'blur' ? '字迹可能模糊，建议拿稳手机重新拍清楚。'
       : quality === 'faint' ? '没看清字迹，请检查光线和拍摄距离。' : '';
-    this.setData({ checking: false, qualityWarning });
+    this.setData({ checking: false, qualityWarning, qualityOk: quality === 'ok' });
   },
 
   preview() {
@@ -98,7 +98,27 @@ Page(withSystemLayout({
   },
 
   toggleHint() {
-    if (this.sameOwner() && !this.data.submitting) this.setData({ hintOpen: !this.data.hintOpen });
+    if (!this.sameOwner() || this.data.submitting) return;
+    this.setData({ hintOpen: !this.data.hintOpen }, () => {
+      if (this.disposed) return;
+      const target = this.data.hintOpen
+        ? { selector: '.disclosure', offsetTop: -this.data.systemLayout.navHeight } : { scrollTop: 0 };
+      wx.pageScrollTo({ ...target, duration: 180 });
+    });
+  },
+
+  viewTasks() {
+    if (this.data.submitting || !this.sameOwner()) return;
+    const stack = getCurrentPages();
+    const previous = stack[stack.length - 2];
+    if (previous && previous.route === 'pages/ocr-tasks/index') safeBack();
+    else wx.redirectTo({ url: '/pages/ocr-tasks/index',
+      fail: () => wx.showToast({ title: '请从账本打开识别任务', icon: 'none' }) });
+  },
+
+  uploadStopped(errorMessage) {
+    this.setData({ submitting: false, uploadProgress: 0, errorMessage });
+    if (wx.pageScrollTo) wx.pageScrollTo({ scrollTop: 0, duration: 180 });
   },
 
   onRecognitionHintInput(event) {
@@ -137,7 +157,7 @@ Page(withSystemLayout({
         fail: () => { if (!cancelled()) wx.reLaunch({ url: '/pages/ocr-tasks/index' }); } });
     } catch (error) {
       if (cancelled() || !this.sameOwner()) return;
-      this.setData({ submitting: false, uploadProgress: 0, errorMessage: uploadFailure(error) });
+      this.uploadStopped(uploadFailure(error));
     } finally {
       if (!cancelled()) this.uploadTask = null;
     }
@@ -161,8 +181,7 @@ Page(withSystemLayout({
     this.attempt += 1;
     if (this.uploadTask) this.uploadTask.abort();
     this.uploadTask = null;
-    this.setData({ submitting: false, uploadProgress: 0,
-      errorMessage: '已停止上传。如服务器已受理，请在识别任务中查看。' });
+    this.uploadStopped('已停止上传。如服务器已受理，请在识别任务中查看。');
   },
 
   openSettings() {

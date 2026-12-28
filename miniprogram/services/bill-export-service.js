@@ -117,6 +117,7 @@ function createSession(payload) {
   };
   if (record.mode === 'selected') {
     record.ids = selectedIds(payload && payload.ids);
+    if (payload.expectedShipper) record.expectedShipper = payload.expectedShipper;
   } else {
     record.payload = {
       mode: 'current',
@@ -130,7 +131,7 @@ function createSession(payload) {
 async function readSession(id) {
   const record = assertSessionOwner(id);
   if (record.mode === 'selected') {
-    return { mode: 'selected', ids: selectedIds(record.ids) };
+    return { mode: 'selected', ids: selectedIds(record.ids), expectedShipper: record.expectedShipper };
   }
   if (!record.payload) throw new Error('导出任务已失效');
   return record.payload;
@@ -208,17 +209,19 @@ function streamObject(id, dictionary, bodyBytes) {
 function summarize(bills) {
   const shippers = [...new Set(bills.map((bill) => String(bill.shipper || '').trim()).filter(Boolean))];
   const dates = bills.map((bill) => String(bill.date || '')).filter(Boolean).sort();
-  const totalAmount = bills.reduce((sum, bill) => sum + Number(bill.amount || 0), 0);
-  const paidAmount = bills.reduce((sum, bill) => sum + Number(bill.paidAmount || 0), 0);
+  const sumCents = key => bills.reduce((sum, bill) => sum + Math.round(Number(bill[key] || 0) * 100), 0);
+  const total = sumCents('amount');
+  const paid = sumCents('paidAmount');
   return {
     totalCount: bills.length,
-    settlementUnit: shippers.length === 1 ? shippers[0] : '多个托运单位',
+    shipperCount: shippers.length,
+    settlementUnit: shippers.length === 1 ? shippers[0] : shippers.length ? `${shippers.length} 位托运人` : '托运人待核对',
     periodStart: dates[0] || '-',
     periodEnd: dates[dates.length - 1] || '-',
     summary: {
-      totalAmount,
-      paidAmount,
-      outstandingAmount: totalAmount - paidAmount
+      totalAmount: total / 100,
+      paidAmount: paid / 100,
+      outstandingAmount: (total - paid) / 100
     }
   };
 }
@@ -241,6 +244,9 @@ async function loadBills(id, owner, payload, onProgress, shouldCancel) {
     }
     if (bills.some((bill, index) => !bill || bill.id !== payload.ids[index])) {
       throw new Error('有已选账单已删除或不可访问，请返回刷新后重试');
+    }
+    if (payload.expectedShipper && bills.some(bill => bill.shipper !== payload.expectedShipper)) {
+      throw new Error('托运人已变化，请返回刷新后重新核对');
     }
     return bills;
   }
@@ -295,6 +301,9 @@ async function createPdf(id, imagePaths) {
     images.push(image);
   }
 
+  // A4 landscape in PDF points. The embedded canvas stays at twice the print resolution.
+  const pageWidth = renderer.PAGE_WIDTH / 2;
+  const pageHeight = renderer.PAGE_HEIGHT / 2;
   const pageCount = images.length;
   const catalogId = 1;
   const pagesId = 2;
@@ -312,11 +321,11 @@ async function createPdf(id, imagePaths) {
     const imageId = pageId + 1;
     const contentId = pageId + 2;
     const imageName = `Im${index + 1}`;
-    const content = ascii(`q\n${renderer.PAGE_WIDTH} 0 0 ${renderer.PAGE_HEIGHT} 0 0 cm\n/${imageName} Do\nQ`);
+    const content = ascii(`q\n${pageWidth} 0 0 ${pageHeight} 0 0 cm\n/${imageName} Do\nQ`);
 
     objects.push(indirectObject(
       pageId,
-      ascii(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${renderer.PAGE_WIDTH} ${renderer.PAGE_HEIGHT}] /Resources << /ProcSet [/PDF /ImageC] /XObject << /${imageName} ${imageId} 0 R >> >> /Contents ${contentId} 0 R >>`)
+      ascii(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${pageWidth} ${pageHeight}] /Resources << /ProcSet [/PDF /ImageC] /XObject << /${imageName} ${imageId} 0 R >> >> /Contents ${contentId} 0 R >>`)
     ));
     objects.push(streamObject(
       imageId,

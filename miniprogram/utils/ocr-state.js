@@ -4,10 +4,10 @@ function nextDelay(error, failures) {
 }
 
 function needsReview(task) {
-  if (task.merged) return false;
+  if (task.merged || task.legacyReviewRequired) return false;
   // Older services omit counts. A known empty page can still be opened from
   // the task list, but must not hide a page with actual unfinished trips.
-  if (task.status === 'completed') return task.remainingCount !== 0 || !!task.legacyReviewRequired;
+  if (task.status === 'completed') return task.remainingCount !== 0;
   return task.status === 'failed' && task.remainingCount > 0;
 }
 

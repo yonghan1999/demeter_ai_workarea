@@ -1,6 +1,9 @@
-<view class="app-nav" style="{{navStyle}}">
-  <button class="ui-button app-nav-back" wx:if="{{showBack}}" bindtap="onBack">
-    <image class="app-nav-back-icon" src="{{backIcon}}" mode="aspectFit" />
+<view class="app-nav {{blue ? 'blue' : ''}} {{ledger ? 'ledger' : ''}}" style="{{navStyle}}">
+  <button class="ui-button nav-back" wx:if="{{showBack}}" bindtap="onBack" aria-label="{{close ? '关闭' : '返回'}}">
+    <image src="{{close ? '/assets/icons/close.svg' : '/assets/icons/back.svg'}}" mode="aspectFit" />
   </button>
-  <view class="app-nav-title">{{title}}</view>
+  <view class="nav-title">{{title}}</view>
+  <button wx:if="{{ledger}}" class="ui-button nav-profile" bindtap="onProfile" aria-label="我的昵称">
+    <image src="/assets/icons/person.svg" mode="aspectFit" />
+  </button>
 </view>

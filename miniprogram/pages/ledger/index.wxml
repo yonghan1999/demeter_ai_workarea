@@ -1,0 +1,58 @@
+<view class="ledger-page">
+  <app-nav title="{{batch ? '批量管理' : '筛选结果'}}" nav-style="{{systemLayout.navStyle}}" bind:back="back" />
+  <view wx:if="{{loading || failure}}" class="message">
+    {{failure || '正在同步账单…'}}
+    <button wx:if="{{failure && !expired}}" class="ui-button link" bindtap="loadData">重新加载</button>
+    <button wx:if="{{expired}}" class="ui-button link" bindtap="back">返回账本</button>
+  </view>
+  <block wx:else>
+    <view wx:if="{{batch}}" class="batch-head">
+      <view class="split">
+        <text>已选 {{selectedIds.length}} / {{bills.length}} 笔</text>
+        <button wx:if="{{bills.length}}" class="ui-button link" bindtap="toggleAll">{{allSelected ? '取消全选' : '全选'}}</button>
+      </view>
+      <view class="scope">{{scope}}   ·   按运输日期排序</view>
+    </view>
+    <block wx:else>
+      <view class="scope-card">
+        <view class="split">
+          <view class="label">{{scope}}　/　{{bills.length}} 笔</view>
+          <button class="ui-button adjust" bindtap="adjust">调整筛选</button>
+        </view>
+        <view class="split amounts {{summary.due.length > 10 || summary.total.length > 11 ? 'large' : ''}}">
+          <view>待收（元）<text class="due">{{summary.due}}</text></view>
+          <view class="breakdown">总运费　¥{{summary.total}}<view>已收款　¥{{summary.paid}}</view></view>
+        </view>
+      </view>
+      <view class="split list-title">账单明细<button class="ui-button link muted" bindtap="clearFilters">清除筛选</button></view>
+    </block>
+    <scroll-view scroll-y enhanced show-scrollbar="{{false}}" class="list {{batch ? 'batch' : ''}}">
+      <bill-card wx:for="{{bills}}" wx:key="id" bill="{{item}}" selectable="{{batch}}" selected="{{item.selected}}" show-payment="{{!batch}}" bind:tapbill="tapBill" bind:paybill="record" />
+      <view wx:if="{{!bills.length}}" class="message">
+        暂无符合条件的账单
+        <button class="ui-button link" wx:if="{{!batch}}" bindtap="adjust">调整筛选</button>
+        <button class="ui-button link" bindtap="clearFilters">返回全部账单</button>
+      </view>
+    </scroll-view>
+    <view wx:if="{{bills.length}}" class="ledger-footer" style="padding-bottom: {{systemLayout.bottomSafe + 8}}px">
+      <view wx:if="{{batch}}" class="overview">
+        <view class="split">已选运费<text class="amount">{{selectedAmount}}</text></view>
+        <view class="limits {{selectionLimitMessage ? 'warning' : ''}}">{{selectionLimitMessage || '一次最多导出 120 笔、删除 100 笔'}}</view>
+      </view>
+      <view class="buttons">
+        <button wx:if="{{batch}}" class="ui-button alt danger" disabled="{{deleting || !selectedIds.length || selectedIds.length > maxDelete}}" bindtap="deleteSelected">删除{{selectedIds.length ? ' ' + selectedIds.length + ' 笔' : ''}}</button>
+        <button wx:else class="ui-button alt" bindtap="manage">批量管理</button>
+        <button class="ui-button confirm" disabled="{{deleting || (batch && (!selectedIds.length || selectedIds.length > maxExport))}}" bindtap="exportBills">导出对账单</button>
+      </view>
+    </view>
+  </block>
+  <bill-filter wx:if="{{filterOpen}}" filters="{{filters}}" safe-style="{{systemLayout.bottomSafeStyle}}" bind:close="closeFilter" bind:apply="filter" />
+  <bottom-sheet wx:if="{{confirmation}}" visible="{{true}}" title="确认删除 {{confirmation.ids.length}} 笔账单？" safe-style="{{systemLayout.bottomSafeStyle}}" bind:close="cancelDelete">
+    <view class="target">{{confirmation.target}}  ·  {{confirmation.ids.length}} 笔</view>
+    <view class="warning">{{deleteError || '删除后无法在小程序内恢复。'}}</view>
+    <view class="buttons delete-actions">
+      <button class="ui-button alt" disabled="{{deleting}}" bindtap="cancelDelete">取消</button>
+      <button class="ui-button confirm red" disabled="{{deleting}}" bindtap="confirmDelete">{{deleting ? '正在删除…' : '确认删除'}}</button>
+    </view>
+  </bottom-sheet>
+</view>

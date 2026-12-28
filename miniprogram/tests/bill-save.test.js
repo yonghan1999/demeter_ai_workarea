@@ -132,6 +132,8 @@ test('a restored draft based on an old bill version opens the conflict review st
     assert.equal(page.data.saveConflict, true);
     assert.equal(page.data.form.shipper, '我的托运人');
     assert.match(page.data.conflictDraftText, /托运人/);
+    assert.deepEqual(page.data.conflictRows.filter(row => row.changed).map(row => row.key), ['shipper', 'amount']);
+    assert.equal(page.data.conflictRows.find(row => row.key === 'amount').local, '¥4,500.00');
     await page.save();
     assert.equal(env.requests.filter((entry) => entry.method === 'PUT').length, 0);
   } finally {
@@ -271,13 +273,109 @@ test('lost create response is recovered after reopening with the same key and bo
   assert.equal(reopened.data.recoveredCreate, true);
 });
 
+function activeReceipt(command) {
+  return { data: { ...command.data, billId: 21, currency: 'CNY', status: 'active', paidAt: '2026-06-18T09:41:00Z' } };
+}
+
+test('manual entry guides the next field, rejects identical stops and notifies the opener after saving', async () => {
+  const env = setup(async options => {
+    if (options.url === '/bills/shipper-suggestions') return { data: [] };
+    if (options.url === '/bills/resolve-shipper') return { data: { value: '嘉禾建材', exists: true } };
+    if (options.method === 'POST') return { data: { ...options.data, id: 84, code: 'TR-84' } };
+    return { data: { content: [bill(), bill(1)], totalElements: 2, totalPages: 1 } };
+  });
+  const page = env.page();
+  const events = [];
+  page.getOpenerEventChannel = () => ({ emit: (type, payload) => events.push([type, payload]) });
+  await page.onLoad({ mode: 'create' });
+  assert.equal(page.data.saveText, '填写运费');
+  page.setField({ currentTarget: { dataset: { field: 'amount' } }, detail: { value: '2860' } });
+  assert.equal(page.data.amountDisplay, '2,860.00');
+  assert.equal(page.data.saveText, '填写托运人');
+  page.primaryAction();
+  page.setSuggestionQuery({ detail: { value: '嘉禾建材公司' } });
+  await page.onSuggestionConfirm();
+  assert.equal(page.data.form.shipper, '嘉禾建材');
+  assert.equal(page.data.nextField, 'from');
+  page.primaryAction();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(page.data.suggestionItems.map(item => item.value), ['上海']);
+  page.chooseFormSuggestion({ currentTarget: { dataset: { value: '上海' } } });
+  page.primaryAction();
+  page.setSuggestionQuery({ detail: { value: '上海市' } });
+  await page.onSuggestionConfirm();
+  assert.equal(page.data.saveText, '重新选择目的地');
+  assert.match(page.data.errorSummary, /不能和始发地相同/);
+  page.primaryAction();
+  page.setSuggestionQuery({ detail: { value: '南京市' } });
+  await page.onSuggestionConfirm();
+  assert.equal(page.data.saveText, '保存账单');
+  await page.primaryAction();
+  page.onUnload();
+  const posted = env.requests.filter(entry => entry.url === '/bills' && entry.method === 'POST');
+  assert.equal(posted.length, 1);
+  assert.equal(posted[0].data.status, 'unpaid');
+  assert.equal(posted[0].data.to, '南京');
+  assert.deepEqual(events, [['saved', { code: 'TR-84' }]]);
+});
+
+test('stale shipper resolution cannot overwrite another field after the sheet closes', async () => {
+  let resolve;
+  const env = setup(async options => {
+    if (options.url === '/bills/resolve-shipper') return new Promise(done => { resolve = done; });
+    return { data: [] };
+  });
+  const page = env.page();
+  await page.onLoad({});
+  page.showSuggestions('shipper');
+  page.setSuggestionQuery({ detail: { value: '甲' } });
+  const request = page.onSuggestionConfirm();
+  await new Promise(done => setImmediate(done));
+  page.closeSuggestionSheet();
+  page.showSuggestions('from');
+  resolve({ data: { value: '甲', exists: true } });
+  await request;
+  assert.equal(page.data.form.shipper, '');
+  assert.equal(page.data.form.from, '');
+  assert.equal(page.data.suggestionMode, 'from');
+  assert.equal(page.data.suggestionOpen, true);
+});
+
+test('editing rejects a fare below collected funds or more than two decimal places', async () => {
+  const env = setup(async () => ({ data: { ...bill(), paidAmount: 40, status: 'partially_paid' } }));
+  const page = env.page();
+  await page.onLoad({ mode: 'edit', id: '21' });
+  assert.equal(page.data.paidLabel, '¥40.00');
+  page.setData({ 'form.amount': '30' });
+  await page.save();
+  assert.match(page.data.errors.amount, /不能低于已收金额/);
+  page.setData({ 'form.amount': '41.345' });
+  await page.save();
+  assert.match(page.data.errors.amount, /两位小数/);
+  assert.equal(env.requests.filter(entry => entry.method === 'PUT').length, 0);
+});
+
+test('ownership change while checking an edit draft blocks saving to the new account', async () => {
+  const env = setup(async () => ({ data: bill() }));
+  const page = env.page();
+  await page.onLoad({ mode: 'edit', id: '21' });
+  env.service.getBillDraft = async () => {
+    env.storage.set('demeter:auth:user', { id: 4, tenantId: 'beta' });
+    return null;
+  };
+  await page.save();
+  assert.equal(page.data.ready, false);
+  assert.match(page.data.errorSummary, /登录账号已变化/);
+  assert.equal(env.requests.filter(entry => entry.method === 'PUT').length, 0);
+});
+
 test('payment amount and key survive an unknown result and account storage stays separate', async () => {
   let posts = 0;
   const env = setup(async (options) => {
     if (options.method === 'POST') {
       posts += 1;
       if (posts === 1) throw Object.assign(new Error('disconnected'), { code: 'NETWORK_ERROR' });
-      return { data: {} };
+      return activeReceipt(options);
     }
     return { data: { ...bill(), outstandingAmount: posts ? 200 : 100 }, header: { ETag: '"0"' } };
   });
@@ -299,7 +397,7 @@ test('payment amount and key survive an unknown result and account storage stays
 test('payment command remains pending if refresh fails after the payment was recorded', async () => {
   let billReads = 0;
   const env = setup(async (options) => {
-    if (options.method === 'POST') return { data: {} };
+    if (options.method === 'POST') return activeReceipt(options);
     billReads += 1;
     if (billReads === 2) throw Object.assign(new Error('refresh failed'), { code: 'NETWORK_ERROR' });
     return { data: { ...bill(), outstandingAmount: billReads >= 3 ? 0 : 100 }, header: { ETag: '"0"' } };

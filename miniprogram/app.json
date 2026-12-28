@@ -1,6 +1,8 @@
 {
   "pages": [
     "pages/home/index",
+    "pages/ledger/index",
+    "pages/bill-detail/index",
     "pages/search/index",
     "pages/profile/index",
     "pages/bill-form/index",

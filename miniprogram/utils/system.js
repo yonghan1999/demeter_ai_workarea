@@ -31,6 +31,8 @@ function getLayout() {
     navHeight,
     bottomSafe,
     navStyle: [
+      `--profile-right:${menu ? windowWidth - menu.left + 8 : 108}px`,
+      `--nav-content:${navHeight - statusBarHeight}px`,
       `height:${pxToRpx(navHeight, windowWidth)}rpx`,
       `padding-top:${pxToRpx(menuTop, windowWidth)}rpx`,
       `padding-left:${pxToRpx(sidePadding, windowWidth)}rpx`,

@@ -37,10 +37,11 @@ module.exports = bills => ({
   showEntries() {
     if (this.data.merging || !this.context || !this.sameOwner()) return;
     this.setData({ receipt: history(this.context) });
+    if (wx.pageScrollTo) wx.pageScrollTo({ scrollTop: 0, duration: 0 });
   },
 
   continueReview() {
-    this.setData({ receipt: null });
+    this.setData({ receipt: null, onlyIssues: false });
     wx.pageScrollTo({ scrollTop: 0, duration: 0 });
   },
 
@@ -50,8 +51,11 @@ module.exports = bills => ({
     this.leaveWithDraftCheck(() => {
       if (!this.sameOwner()) return;
       this.returnToReview = { rowId: this.data.editor && this.data.editor.id, receipt: !!this.data.receipt };
-      wx.navigateTo({ url: '/pages/bill-form/index?mode=edit&id=' + id,
-        fail: () => { this.returnToReview = null; } });
+      wx.navigateTo({ url: '/pages/bill-detail/index?id=' + id,
+        fail: () => {
+          this.returnToReview = null;
+          wx.showToast({ title: '暂时无法打开账单', icon: 'none' });
+        } });
     });
   },
 

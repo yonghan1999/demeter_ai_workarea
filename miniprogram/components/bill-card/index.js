@@ -2,71 +2,50 @@ const { money, shortDate } = require('../../utils/format');
 
 Component({
   properties: {
-    bill: {
-      type: Object,
-      value: {}
-    },
-    selectable: {
-      type: Boolean,
-      value: false
-    },
-    selected: {
-      type: Boolean,
-      value: false
-    },
-    compact: {
-      type: Boolean,
-      value: false
-    },
-    showPayment: {
-      type: Boolean,
-      value: false
-    }
+    bill: { type: Object, value: {} },
+    selectable: Boolean,
+    selected: Boolean,
+    showPayment: Boolean,
+    swipe: Boolean
   },
-
   observers: {
     bill(value) {
+      if (!value) return;
       this.setData({
         amount: money(value.amount),
-        paidAmount: money(value.paidAmount),
         outstandingAmount: money(value.outstandingAmount),
-        dateShort: shortDate(value.date),
+        dateShort: shortDate(value.date).replace('-', '.'),
         vehicle: String(value.vehicleCargo || '').split('/')[0].trim(),
-        selectableClass: this.data.selectable ? 'selectable' : '',
-        selectedClass: this.data.selected ? 'selected' : '',
-        compactClass: this.data.compact ? 'compact' : ''
+        shifted: false
       });
-    },
-    selectable(value) {
-      this.setData({ selectableClass: value ? 'selectable' : '' });
-    },
-    selected(value) {
-      this.setData({ selectedClass: value ? 'selected' : '' });
-    },
-    compact(value) {
-      this.setData({ compactClass: value ? 'compact' : '' });
     }
   },
-
-  data: {
-    amount: '¥0.00',
-    paidAmount: '¥0.00',
-    outstandingAmount: '¥0.00',
-    dateShort: '',
-    vehicle: '',
-    selectableClass: '',
-    selectedClass: '',
-    compactClass: ''
-  },
-
   methods: {
+    start(event) {
+      if (!this.data.swipe) return;
+      const { clientX, clientY } = event.touches[0];
+      this.touch = { clientX, clientY };
+    },
+    finish(event) {
+      if (!this.touch) return;
+      const { clientX, clientY } = event.changedTouches[0];
+      const dx = clientX - this.touch.clientX;
+      const dy = clientY - this.touch.clientY;
+      this.touch = null;
+      if (Math.abs(dx) > 36 && Math.abs(dx) > Math.abs(dy)) this.setData({ shifted: dx < 0 });
+    },
     onTap() {
+      if (this.data.shifted) return this.setData({ shifted: false });
       this.triggerEvent('tapbill', { id: this.data.bill.id });
     },
     onPaymentTap() {
       const { bill, showPayment, selectable } = this.data;
       if (!showPayment || selectable || bill.status === 'paid' || Number(bill.outstandingAmount) <= 0) return;
       this.triggerEvent('paybill', { id: bill.id });
+    },
+    remove() {
+      this.setData({ shifted: false });
+      this.triggerEvent('removebill', { id: this.data.bill.id });
     }
   }
 });

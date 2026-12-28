@@ -1,52 +1,66 @@
 <view class="page camera-page">
-  <app-nav title="拍照记账" nav-style="{{systemLayout.navStyle}}" close="{{true}}" bind:back="back" />
+  <app-nav title="拍照记账" nav-style="{{systemLayout.navStyle}}" bind:back="back" />
   <view class="camera-content">
     <view class="headline">一张照片，记多笔账</view>
     <view class="hint">一次拍一页，拍全四角、日期、路线和金额。</view>
-    <view wx:if="{{errorMessage}}" class="warning">{{errorMessage}}</view>
+    <view wx:if="{{errorMessage}}" class="warning">
+      {{errorMessage}}
+      <button wx:if="{{!blocked && imagePath}}" class="ui-button link" bindtap="viewTasks">查看识别任务 ›</button>
+    </view>
     <view wx:if="{{cameraDenied}}" class="warning">
       使用相机需要授权，也可从相册选择账本照片。
       <button class="ui-button link" bindtap="openSettings">前往设置 ›</button>
     </view>
-    <view class="capture {{imagePath ? 'ready' : ''}}" bindtap="preview">
-      <image wx:if="{{imagePath}}" class="preview" src="{{imagePath}}" mode="aspectFit" />
+    <view class="capture {{imagePath ? 'ready' : ''}}" bindtap="preview" aria-role="button" aria-label="{{imagePath ? '放大照片' : '拍摄手写账本'}}">
+      <block wx:if="{{imagePath}}">
+        <image class="preview" src="{{imagePath}}" mode="aspectFit" />
+        <view class="expand"><image src="/assets/icons/search.svg" mode="aspectFit" /></view>
+      </block>
       <block wx:else>
         <view class="camera-icon"><image src="/assets/icons/camera.svg" mode="aspectFit" /></view>
-        <view class="label">拍摄手写账本</view>
+        <view class="capture-label">拍摄手写账本</view>
         <view class="hint">铺平账本，避开反光和阴影</view>
       </block>
     </view>
-    <view wx:if="{{checking}}" class="hint preview-help">正在检查照片清晰度…</view>
-    <view wx:elif="{{qualityWarning}}" class="warning preview-help">{{qualityWarning}}</view>
-    <view wx:elif="{{imagePath}}" class="hint preview-help">点照片放大，检查首末两行和运费一列</view>
+    <view wx:if="{{checking}}" class="hint quality">正在检查照片清晰度…</view>
+    <view wx:elif="{{qualityWarning}}" class="quality bad"><text>!</text>{{qualityWarning}}</view>
+    <view wx:elif="{{qualityOk}}" class="quality good"><text>✓</text>照片清晰，请确认已拍全账页</view>
+    <view wx:elif="{{imagePath}}" class="quality hint">点照片放大，检查首末两行和运费一列</view>
     <view class="pair">
-      <button wx:if="{{!qualityWarning || submitting}}" class="ui-button option" disabled="{{blocked || submitting}}" bindtap="takePhoto">{{imagePath ? '重新拍照' : '拍照'}}</button>
-      <button wx:else class="ui-button option" bindtap="preview">放大检查</button>
-      <button class="ui-button option" disabled="{{blocked || submitting}}" bindtap="chooseFromAlbum">从相册选</button>
+      <button class="ui-button option" disabled="{{blocked || submitting}}" bindtap="takePhoto">
+        <image src="/assets/icons/camera.svg" mode="aspectFit" />{{imagePath ? '重新拍照' : '拍照'}}
+      </button>
+      <button class="ui-button option" disabled="{{blocked || submitting}}" bindtap="chooseFromAlbum">
+        <image src="/assets/icons/image.svg" mode="aspectFit" />从相册选
+      </button>
     </view>
-    <button class="ui-button spread disclosure" disabled="{{blocked || submitting}}" bindtap="toggleHint">
-      <text class="label">识别说明</text>
-      <text class="hint">{{recognitionHint.length ? (remember ? '已记住 · ' : '已填 · ') + recognitionHint.length + ' 字' : '选填'}}　{{hintOpen ? '收起' : '展开 ›'}}</text>
+    <button class="ui-button spread disclosure" disabled="{{blocked || submitting}}" bindtap="toggleHint" aria-expanded="{{hintOpen}}">
+      <text class="capture-label">补充识别说明</text>
+      <text class="hint">{{recognitionHint.length ? (remember ? '已记住' : '已填写') : '选填'}}</text>
+      <view class="arrow {{hintOpen ? 'open' : ''}}"></view>
     </button>
     <block wx:if="{{hintOpen}}">
       <textarea class="explain" value="{{recognitionHint}}" maxlength="500" disabled="{{blocked || submitting || recognitionHintLoading}}"
-        bindinput="onRecognitionHintInput" placeholder="例如，从左到右是日期、姓名、车型、起点、终点和运费。" cursor-spacing="30" adjust-position />
-      <view class="hint counter">{{recognitionHint.length}} / 500</view>
-      <label class="spread">
-        <text class="hint">在本机记住这份版式说明</text>
-        <switch color="#244fe5" checked="{{remember}}" disabled="{{blocked || submitting || recognitionHintLoading}}" bindchange="toggleRemember" />
+        bindinput="onRecognitionHintInput" placeholder="例如，第三列是车型，最后一列是运费。" cursor-spacing="30" adjust-position />
+      <label class="spread settings">
+        <switch type="checkbox" color="#244fe5" checked="{{remember}}" disabled="{{blocked || submitting || recognitionHintLoading}}" bindchange="toggleRemember" />
+        <text>本机记住这份说明</text>
+        <text class="counter">{{recognitionHint.length}} / 500</text>
       </label>
     </block>
   </view>
   <bottom-action-bar safe-style="{{systemLayout.bottomSafeStyle}}">
     <view wx:if="{{submitting}}" class="spread">
-      <text class="label">{{uploadProgress === 100 ? '正在确认任务…' : '正在上传 ' + uploadProgress + '%'}}</text>
+      <text class="capture-label">{{uploadProgress === 100 ? '正在确认任务…' : '正在上传 ' + uploadProgress + '%'}}</text>
       <button class="ui-button option" bindtap="cancelUpload">取消上传</button>
     </view>
     <view wx:elif="{{qualityWarning}}" class="spread retake">
       <button class="ui-button option" disabled="{{blocked || recognitionHintLoading}}" bindtap="primaryAction">仍要识别</button>
       <button class="ui-button primary" disabled="{{blocked}}" bindtap="takePhoto">重新拍清楚</button>
     </view>
-    <button wx:else class="ui-button primary" disabled="{{blocked || recognitionHintLoading || checking}}" bindtap="primaryAction">{{checking ? '检查照片中…' : imagePath ? '开始识别' : '拍摄账本'}}</button>
+    <button wx:else class="ui-button primary" disabled="{{blocked || recognitionHintLoading || checking}}" bindtap="primaryAction">
+      <image src="{{imagePath ? '/assets/icons/sparkles.svg' : '/assets/icons/camera.svg'}}" mode="aspectFit" />
+      {{checking ? '检查照片中…' : imagePath ? '开始识别' : '拍摄账本'}}
+    </button>
   </bottom-action-bar>
 </view>

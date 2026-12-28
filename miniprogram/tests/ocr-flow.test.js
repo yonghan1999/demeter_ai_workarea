@@ -277,7 +277,7 @@ test('checking an existing bill resumes the same row with fresh balances or retu
   const view = await env.open();
   fill(view, 'paper-1', 'vehicleCargo', '厢车');
   view.openBill(event(83));
-  assert.equal(env.nav.at(-1), '/pages/bill-form/index?mode=edit&id=83');
+  assert.equal(env.nav.at(-1), '/pages/bill-detail/index?id=83');
   view.onHide();
   Object.assign(env.history[0], { paidAmount: 1400, outstandingAmount: 2200 });
   await view.onShow();

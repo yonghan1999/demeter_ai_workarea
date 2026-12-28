@@ -1,0 +1,10 @@
+{
+  "navigationBarTextStyle": "white",
+  "navigationBarBackgroundColor": "#244fe5",
+  "backgroundColor": "#f3f6fa",
+  "usingComponents": {
+    "app-nav": "/components/app-nav/index",
+    "state-panel": "/components/state-panel/index",
+    "bottom-sheet": "/components/bottom-sheet/index"
+  }
+}

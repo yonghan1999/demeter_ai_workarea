@@ -1,9 +1,70 @@
-.profile-page { min-height: 100vh; background: #f8f9fb; }
-.profile-content { padding: 32rpx; }
-.profile-description, .profile-state { color: #64748b; font-size: 26rpx; line-height: 42rpx; margin-bottom: 28rpx; }
-.profile-card { padding: 28rpx; border-radius: 20rpx; background: #ffffff; }
-.profile-label { display: block; color: #17213a; font-size: 28rpx; font-weight: 600; margin-bottom: 20rpx; }
-.profile-card input { height: 88rpx; padding: 0 20rpx; border: 2rpx solid #e2e8f0; border-radius: 12rpx; font-size: 30rpx; }
-.profile-error { color: #cc1d25; font-size: 26rpx; line-height: 40rpx; margin-top: 24rpx; }
-.ui-button.profile-save { width: 100%; min-height: 88rpx; margin-top: 32rpx; border-radius: 16rpx; background: #174fc4; color: #ffffff; font-size: 30rpx; }
-.ui-button.profile-save[disabled] { opacity: 0.5; }
+.profile-page {
+  min-height: 100vh;
+  background: #fff;
+  padding-bottom: calc(180rpx + env(safe-area-inset-bottom));
+}
+
+.profile-content { padding: 80rpx 38rpx 0; color: #5c6a80; }
+.profile-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 148rpx;
+  height: 148rpx;
+  margin: 0 auto;
+  border-radius: 50%;
+  background: #eaf0ff;
+}
+.profile-icon image { width: 86rpx; height: 86rpx; }
+.profile-name {
+  margin: 38rpx 0 110rpx;
+  color: #121d36;
+  text-align: center;
+  font-size: 44rpx;
+  font-weight: 700;
+  line-height: 64rpx;
+  word-break: break-all;
+}
+.profile-label { display: block; font-size: 29rpx; margin-bottom: 24rpx; }
+.profile-card {
+  display: flex;
+  align-items: center;
+  gap: 28rpx;
+  padding: 0 26rpx;
+  border-radius: 25rpx;
+  background: #f3f6fa;
+  font-size: 29rpx;
+}
+.profile-card input { flex: 1; height: 104rpx; color: #121d36; text-align: right; font-size: 31rpx; font-weight: 500; }
+.profile-description { margin-top: 36rpx; font-size: 27rpx; line-height: 46rpx; }
+.profile-message {
+  margin-top: 84rpx;
+  border-radius: 24rpx;
+  background: #e5f6ef;
+  color: #08795c;
+  padding: 24rpx;
+  font-size: 27rpx;
+  line-height: 42rpx;
+  text-align: center;
+}
+.profile-message.error { color: #c63830; background: #ffeeec; }
+.profile-bottom {
+  position: fixed;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  padding: 22rpx 38rpx calc(16rpx + env(safe-area-inset-bottom));
+  border-top: 1px solid #e3e8ef;
+  background: #fff;
+}
+.ui-button.profile-save {
+  width: 100%;
+  min-height: 100rpx;
+  border-radius: 27rpx;
+  background: #244fe5;
+  color: #fff;
+  font-size: 31rpx;
+  font-weight: 700;
+  line-height: 100rpx;
+}
+.ui-button.profile-save[disabled] { background: #9ba9c0; color: #fff; }

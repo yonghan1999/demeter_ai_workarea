@@ -1,0 +1,101 @@
+<view class="detail-page" style="--safe-bottom: {{systemLayout.bottomSafe || 0}}px">
+  <app-nav title="{{screen === 'detail' ? '账单详情' : screen === 'payment' ? '登记收款' : '收款记录'}}"
+    blue="{{screen === 'detail'}}" nav-style="{{systemLayout.navStyle}}" bind:back="back" />
+
+  <state-panel wx:if="{{loading}}" title="{{screen === 'payment' ? '正在核对最新待收金额…' : '正在加载账单…'}}" />
+  <state-panel wx:elif="{{failure}}" title="{{failure}}" action-text="{{canRetry ? '重新加载' : '返回账本'}}" bind:action="retry" />
+
+  <block wx:elif="{{screen === 'detail' && bill}}">
+    <view class="masthead">
+      <view class="split identity">
+        <text class="shipper">{{bill.shipper}}</text>
+        <text class="status {{bill.settled ? 'settled' : ''}}">{{bill.status}}</text>
+      </view>
+      <view class="code">{{bill.code}}</view>
+    </view>
+    <view class="paper ticket">
+      <view class="stations">
+        <view class="station"><view>始发地</view><text>{{bill.from}}</text></view>
+        <view class="road"><image src="./truck.svg" mode="aspectFit" /></view>
+        <view class="station"><view>目的地</view><text>{{bill.to}}</text></view>
+      </view>
+      <view class="pair"><text>运输日期</text><text>{{bill.date}}</text></view>
+      <view class="pair"><text>车型</text><text>{{bill.vehicleCargo}}</text></view>
+      <view class="tear"></view>
+      <view class="outstanding-title">剩余待收（元）</view>
+      <view class="major {{bill.remaining.length > 11 ? 'compact' : ''}}">{{bill.remaining}}</view>
+      <view class="track"><view style="width: {{bill.paidPercent}}%"></view></view>
+      <view class="pair"><text>总运费</text><text>{{bill.amount}}</text></view>
+      <view class="pair"><text>已收款</text><text>{{bill.paid}}</text></view>
+    </view>
+    <view wx:if="{{pending}}" class="notice">有一笔收款结果待确认，请先核对上次收款。</view>
+    <view wx:else class="links">
+      <button class="ui-button" bindtap="edit" data-mode="copy">照这趟再记</button>
+      <button class="ui-button" bindtap="askDelete">删除这笔账单</button>
+    </view>
+    <view class="actions dock">
+      <button wx:if="{{!pending}}" class="ui-button action {{!bill.settled ? 'alternate' : ''}}" bindtap="edit">编辑账单</button>
+      <button wx:if="{{pending || !bill.settled}}" class="ui-button action" bindtap="openPayment">{{pending ? '核对上次收款' : '记收款'}}</button>
+    </view>
+    <bottom-sheet visible="{{confirmDelete}}" title="确认删除 1 笔账单？" bind:close="cancelDelete">
+      <view class="delete-summary">{{bill.shipper}} · {{bill.from}} → {{bill.to}}</view>
+      <view class="delete-warning">{{error || '删除后无法在小程序内恢复。'}}</view>
+      <view class="actions">
+        <button class="ui-button action alternate" disabled="{{deleting}}" bindtap="cancelDelete">取消</button>
+        <button class="ui-button action danger" disabled="{{deleting}}" bindtap="remove">{{deleting ? '正在删除…' : '确认删除'}}</button>
+      </view>
+    </bottom-sheet>
+  </block>
+
+  <block wx:elif="{{screen === 'payment' && bill}}">
+    <view class="paper payment-summary">
+      <view class="split"><text class="customer">{{bill.shipper}}</text><text class="journey">{{bill.from}} → {{bill.to}}</text></view>
+      <view class="fare">运费 {{bill.amount}}　/　已收 {{bill.paid}}</view>
+      <view class="split"><text>剩余待收</text><text class="value">{{bill.outstanding}}</text></view>
+    </view>
+    <view class="paper payment-form">
+      <view class="split">
+        <text class="caption">本次收到（元）</text>
+        <button wx:if="{{!pending}}" class="ui-button toggle" bindtap="toggleFull" disabled="{{submitting}}">{{preview.full ? '部分收款' : '全部收齐'}}</button>
+      </view>
+      <input class="amount {{preview.amount.length > 10 ? 'compact' : ''}} {{pending ? 'locked' : ''}}" type="digit"
+        value="{{preview.amount}}" maxlength="12" placeholder="0.00" disabled="{{pending || submitting}}"
+        aria-label="本次收到的运费" bindinput="setAmount" />
+      <view wx:if="{{pending}}" class="message pending">已锁定原记录，核对前请勿重复登记。</view>
+      <view wx:elif="{{error || (preview.amount && preview.amountError)}}" class="message invalid">{{error || preview.amountError}}</view>
+      <view wx:elif="{{preview.full}}" class="message complete">登记后，这笔账将结清</view>
+      <view wx:else class="message">{{preview.after ? '登记后，还差 ' + preview.after : '请填写本次实际收到的运费'}}</view>
+      <view class="caption">收款方式</view>
+      <view class="methods">
+        <button wx:for="{{methods}}" wx:key="key" class="ui-button method {{method === item.key ? 'active' : ''}}"
+          data-method="{{item.key}}" disabled="{{pending || submitting}}" bindtap="setMethod">{{item.text}}</button>
+      </view>
+      <view class="split"><text class="caption">备注</text><text class="optional">{{pending ? '原记录' : '选填'}}</text></view>
+      <textarea class="note" value="{{note}}" maxlength="240" disabled="{{pending || submitting}}"
+        placeholder="{{pending ? '无备注' : '填写本次收款说明'}}" cursor-spacing="98" aria-label="收款备注" bindinput="setNote" />
+    </view>
+    <view wx:if="{{pending}}" class="notice">{{legacyOcr ? '旧版识别曾尝试收款，账本未查到这笔流水。仅在确认钱已到账且没有重复登记时，才按原金额和方式收款。' : error || '上次收款结果尚未确认，请用原记录核对。'}}</view>
+    <view wx:else class="disclaimer">仅记录已收到的运费，不会向对方扣款。</view>
+    <view class="actions dock">
+      <button class="ui-button action" disabled="{{submitting}}" bindtap="confirmPayment">{{submitting ? '正在核对…' : legacyOcr ? '已到账，登记收款' : pending ? '核对上次收款' : '确认登记  ' + preview.display}}</button>
+    </view>
+  </block>
+
+  <block wx:elif="{{screen === 'receipt' && bill}}">
+    <view class="paper ticket receipt">
+      <view class="tick"><image src="/assets/icons/check.svg" mode="aspectFit" /></view>
+      <view class="receipt-title">{{bill.settled ? '这笔运费已结清' : '已登记收款'}}</view>
+      <view class="major {{receipt.amount.length > 11 ? 'compact' : ''}}">{{receipt.amount}}</view>
+      <view class="stamp">{{receipt.method}}{{receipt.time ? '　·　' + receipt.time : ''}}</view>
+      <view class="tear"></view>
+      <view class="pair"><text>托运人</text><text>{{bill.shipper}}</text></view>
+      <view class="pair"><text>路线</text><text>{{bill.from}} → {{bill.to}}</text></view>
+      <view class="pair"><text>已收合计</text><text>{{bill.paid}}</text></view>
+      <view class="split balance {{bill.settled ? 'settled' : ''}}"><text>剩余待收</text><text class="value">{{bill.outstanding}}</text></view>
+    </view>
+    <view class="code receipt-code">{{bill.code}}</view>
+    <view class="actions dock">
+      <button class="ui-button action" bindtap="finish">{{bill.settled ? '完成，回到账本' : '查看更新后的账本'}}</button>
+    </view>
+  </block>
+</view>

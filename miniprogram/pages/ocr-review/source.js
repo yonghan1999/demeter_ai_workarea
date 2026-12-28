@@ -30,7 +30,7 @@ async function display(page, bills, row, box) {
     const path = await photo.download;
     if (!current() || !path) return;
     if (!row) {
-      page.setData({ imagePath: path });
+      page.setData({ imagePath: path, imageScale: 1 });
       return;
     }
     if (!photo.info) photo.info = bills.ocrImageInfo(path);
@@ -97,6 +97,18 @@ module.exports = bills => ({
   closeImage() {
     if (this.data.rowPreview) this.setData({ imagePath: '', marker: '' });
     else this.releasePhoto();
+  },
+
+  zoomOriginal(event) {
+    if (!this.data.imagePath || !this.sameOwner()) return;
+    const target = Number(event.currentTarget.dataset.scale);
+    const imageScale = target || (this.data.imageScale > 1 ? 1 : 2);
+    this.setData({ imageScale });
+  },
+
+  trackScale(event) {
+    const scale = event.detail.scale;
+    if (this.data.imagePath && scale && scale !== this.data.imageScale) this.setData({ imageScale: scale });
   },
 
   markOriginal() {

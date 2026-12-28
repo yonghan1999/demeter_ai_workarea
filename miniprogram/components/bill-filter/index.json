@@ -1,0 +1,8 @@
+{
+  "component": true,
+  "usingComponents": {
+    "bottom-sheet": "/components/bottom-sheet/index",
+    "status-segmented": "/components/status-segmented/index",
+    "date-range-picker": "/components/date-range-picker/index"
+  }
+}

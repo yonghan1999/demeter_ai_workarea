@@ -1,0 +1,34 @@
+.ledger-page { height: 100vh; display: flex; flex-direction: column; background: #f3f6fa; }
+.split, .buttons { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+.scope-card { flex: none; margin: 16px 16px 19px; padding: 9px 18px 26px; min-height: 156px; border-radius: 18px; background: #244fe5; color: #fff; }
+.scope-card .label { min-width: 0; color: inherit; font-size: 16px; letter-spacing: normal; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.ui-button.adjust { flex: none; min-height: 44px; line-height: 44px; font-size: 14px; color: #fff; }
+.amounts { font-size: 14px; color: #d8e3ff; }
+.due { display: block; color: white; font: 700 37px/48px Arial, sans-serif; }
+.breakdown { line-height: 25px; text-align: right; color: #fff; }
+.large .due { font-size: 24px; }
+.large .breakdown { font-size: 12px; }
+.list-title { background: white; padding: 8px 20px; font-size: 16px; font-weight: 700; }
+.list { height: 0; flex: 1; min-height: 0; background: white; box-sizing: border-box; padding: 0 20px; }
+.list.batch { background: transparent; padding: 0 16px; }
+.batch-head { background: white; padding: 10px 20px 20px; margin-bottom: 10px; font-size: 20px; font-weight: 700; }
+.scope { font-size: 14px; font-weight: 400; margin-top: 6px; color: #5c6a80; word-break: break-all; }
+.ui-button.link { color: #244fe5; font-size: 15px; height: 44px; line-height: 44px; font-weight: 500; }
+.ui-button.muted { color: #5c6a80; }
+.message { padding: 64px 20px; text-align: center; font-size: 16px; color: #5c6a80; }
+.message .link { margin: 10px auto; }
+.ledger-footer { flex: none; border-top: 1px solid #e3e8ef; background: white; padding: 11px 20px 0; }
+.overview { padding: 4px 0 20px; margin-bottom: 12px; border-bottom: 1px solid #e3e8ef; color: #5c6a80; font-size: 15px; }
+.amount { color: #121d36; font: 700 22px/28px Arial, sans-serif; }
+.limits { font-size: 13px; margin-top: 14px; }
+.warning { color: #c63830; }
+.buttons .ui-button { font-size: 16px; font-weight: 700; border-radius: 14px; height: 52px; line-height: 52px; }
+.buttons .alt { flex: 1; background: #f3f6fa; }
+.buttons .danger { background: #ffeeec; color: #c63830; }
+.buttons .confirm { flex: 1.8; background: #244fe5; color: white; }
+.buttons .red { background: #c63830; }
+.buttons .ui-button[disabled] { opacity: .45; }
+.target { margin: 15px 0 26px; font-size: 17px; font-weight: 700; }
+.delete-actions { margin-top: 52px; padding-top: 12px; border-top: 1px solid #e3e8ef; }
+@media (max-width: 375px) { .due { font-size: 28px; } .breakdown { font-size: 12px; } }
+@media (max-width: 359px) { .amounts.large { flex-wrap: wrap; } .amounts.large .breakdown { text-align: left; } }

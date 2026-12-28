@@ -1,31 +1,66 @@
 <view class="page review-page">
-  <app-nav title="{{receipt ? '入账结果' : processing ? '正在识别' : '核对账单'}}" nav-style="{{systemLayout.navStyle}}" bind:back="back" />
+  <view class="review-header">
+    <app-nav title="{{receipt ? '入账结果' : processing ? '识别任务' : '核对账单'}}" nav-style="{{systemLayout.navStyle}}" bind:back="back" />
+    <view wx:if="{{task && !loading && !loadFailed && !receipt}}" class="review-title">
+      <view class="spread top">
+        <view class="headline">{{reviewTitle}}</view>
+        <button class="ui-button link original" disabled="{{!task.retained || imageLoading}}" bindtap="original">
+          <image wx:if="{{task.retained}}" src="/assets/icons/image.svg" mode="aspectFit" />{{imageLoading ? '打开中…' : task.retained ? '看原单' : '原图不可用'}}
+        </button>
+      </view>
+      <view wx:if="{{remaining || onlyIssues}}" class="filters">
+        <button class="ui-button filter {{onlyIssues ? '' : 'current'}}" disabled="{{merging}}" data-filter="all" bindtap="setFilter">全部 <text>{{remaining}}</text></button>
+        <button class="ui-button filter {{onlyIssues ? 'current' : ''}}" disabled="{{merging}}" data-filter="issues" bindtap="setFilter">只看待核对 <text>{{issueCount}}</text></button>
+      </view>
+    </view>
+  </view>
 
-  <view wx:if="{{loading || !task}}" class="state">
+  <block wx:if="{{processing && !loading}}">
+    <view class="progress-hero">
+      <image src="/assets/ocr-truck.png" mode="aspectFit" />
+      <view class="heading">正在识别</view>
+      <view>可先离开，稍后回来查看。</view>
+      <view class="time">{{taskTime}}</view>
+    </view>
+    <view class="progress-task">
+      <view class="heading">{{stateTitle}}</view>
+      <view class="hint">{{stateText}}</view>
+      <view class="track"><view class="pulse"></view></view>
+    </view>
+    <bottom-action-bar safe-style="{{systemLayout.bottomSafeStyle}}">
+      <view class="spread footer results">
+        <button class="ui-button action light" bindtap="home">回到账本</button>
+        <button class="ui-button action" bindtap="retake">再拍一页</button>
+      </view>
+    </bottom-action-bar>
+  </block>
+  <view wx:elif="{{loading || loadFailed || !task}}" class="state">
     <image src="/assets/icons/image.svg" mode="aspectFit" />
     <view class="headline">{{loading ? '正在打开账单…' : stateTitle}}</view>
     <view wx:if="{{!loading}}" class="hint">{{stateText}}</view>
     <block wx:if="{{!loading}}">
-      <button wx:if="{{processing}}" class="ui-button action" bindtap="home">先回账本</button>
-      <button wx:elif="{{loadFailed}}" class="ui-button action" bindtap="retryLoad">重新加载</button>
-      <button wx:elif="{{retryable}}" class="ui-button action" disabled="{{retrying}}" bindtap="retryTask">{{retrying ? '提交中…' : '重新识别'}}</button>
-      <button wx:if="{{failedImage}}" class="ui-button action light" bindtap="reviewByHand">看原单与补录记录</button>
-      <button wx:if="{{!processing}}" class="ui-button action light" bindtap="retake">重新拍摄</button>
-      <button class="ui-button action grey" bindtap="manual">手动记账</button>
+      <button wx:if="{{ledgerOnly}}" class="ui-button action" bindtap="home">回到账本核对</button>
+      <block wx:else>
+        <button wx:if="{{loadFailed}}" class="ui-button action" bindtap="retryLoad">重新加载</button>
+        <button wx:elif="{{retryable}}" class="ui-button action" disabled="{{retrying}}" bindtap="retryTask">{{retrying ? '提交中…' : '重新识别'}}</button>
+        <button wx:if="{{failedImage}}" class="ui-button action light" bindtap="reviewByHand">看原单与补录记录</button>
+        <button wx:if="{{loadFailed}}" class="ui-button action light" bindtap="back">返回</button>
+        <button wx:else class="ui-button action light" bindtap="retake">重新拍摄</button>
+        <button class="ui-button action grey" bindtap="manual">手动记账</button>
+      </block>
     </block>
   </view>
-
   <block wx:elif="{{receipt}}">
     <view class="receipt">
       <view class="success" aria-hidden="true">✓</view>
       <view class="heading">{{receipt.recent ? '本次' : '本页'}}已入账 {{receipt.items.length}} 笔</view>
-      <view class="grand">{{receipt.total}}</view>
-      <view class="hint">{{receipt.recent ? '本次未登记收款' : '按可核实的当前金额合计，不含已删除账单'}}</view>
+      <view class="grand {{receipt.total.length > 13 ? 'compact' : ''}}">{{receipt.total}}</view>
+      <view class="hint">{{receipt.recent ? '按未收款记账，未登记收款。' : '按可核实的当前金额合计，不含已删除账单'}}</view>
       <view class="receipt-list">
         <view wx:for="{{receipt.items}}" wx:key="rowId" class="receipt-item">
           <view class="spread">
             <text class="trim">{{item.shipper}}</text>
-            <text>{{item.amountText}}</text>
+            <text class="line-amount">{{item.amountText}}</text>
           </view>
           <view class="spread hint">
             <text>{{item.balance}}</text>
@@ -35,7 +70,7 @@
       </view>
     </view>
     <view class="notice result-note {{remaining || draftError ? '' : 'good'}}">
-      <view>{{remaining ? '还有 ' + remaining + ' 笔未入账' : '本页核对完毕'}}{{skippedCount ? ' · 已跳过 ' + skippedCount + ' 笔' : ''}}</view>
+      <view>{{remaining ? '还有 ' + remaining + ' 笔未入账，可在识别任务中继续核对。' : '本页已核对完毕。'}}{{skippedCount ? '已跳过 ' + skippedCount + ' 笔，原账单和收款保持不变。' : ''}}</view>
       <view wx:if="{{mergeNotice}}">{{mergeNotice}}</view>
       <view wx:elif="{{duplicateCount || pendingCount}}">{{duplicateCount ? '疑似重复 ' + duplicateCount + ' 笔　' : ''}}{{pendingCount ? '入账结果待确认 ' + pendingCount + ' 笔' : ''}}</view>
       <view wx:if="{{draftError}}">{{draftError}}</view>
@@ -43,91 +78,88 @@
     <button wx:if="{{receipt.recent && bookedCount > receipt.items.length}}" class="ui-button action light" bindtap="showEntries">查看本页全部入账明细</button>
     <bottom-action-bar safe-style="{{systemLayout.bottomSafeStyle}}">
       <view class="spread footer results">
-        <button class="ui-button action light" bindtap="continueReview">{{remaining ? '查看剩余 ' + remaining + ' 笔' : '回到核对页'}}</button>
+        <button wx:if="{{remaining || skippedCount}}" class="ui-button action light" bindtap="continueReview">{{remaining ? '查看剩余' : '查看跳过项'}}</button>
         <button class="ui-button action" bindtap="home">回到账本</button>
       </view>
     </bottom-action-bar>
   </block>
-
   <block wx:else>
-    <view class="spread top">
-      <view class="headline">{{!bookedCount && !skippedCount && remaining === task.count ? '识别到 ' + task.count + ' 笔' : remaining ? '还有 ' + remaining + ' 笔未入账' : '本页已核对完'}}</view>
-      <button class="ui-button link" disabled="{{!task.retained || imageLoading}}" bindtap="original">{{imageLoading ? '打开中…' : task.retained ? '看原单 ›' : '原图不可用'}}</button>
-    </view>
     <view wx:if="{{task.incomplete}}" class="notice">可能只读到了一部分。请看原单末行，核对趟数和合计，缺少的可以补录。</view>
     <view wx:if="{{paper.mismatch}}" class="notice">{{paper.written}}，与明细不一致。请检查是否错行或漏记。</view>
     <view wx:if="{{task.paymentUncertain}}" class="notice">旧版有收款结果待核实。请在账本中核对流水，本页不会补收。</view>
     <view wx:if="{{mergeNotice || draftError}}" class="notice">{{draftError || mergeNotice}}</view>
-    <view wx:if="{{remaining || onlyIssues}}" class="filters">
-      <button class="ui-button filter {{onlyIssues ? '' : 'current'}}" disabled="{{merging}}" data-filter="all" bindtap="setFilter">全部 {{remaining}}</button>
-      <button class="ui-button filter {{onlyIssues ? 'current' : ''}}" disabled="{{merging}}" data-filter="issues" bindtap="setFilter">只看待核对 {{issueCount}}</button>
-    </view>
     <block wx:if="{{!editor && !dateRange}}"><include src="./sync-notice.wxml" /></block>
     <view wx:if="{{onlyIssues && !issueCount}}" class="state">
       <view class="heading">需要核对的都处理好了</view>
       <view class="hint">回到全部账单，确认要入账的记录。</view>
       <button class="ui-button link" data-filter="all" bindtap="setFilter">查看全部 ›</button>
     </view>
-    <view wx:if="{{!reviewBills.length && !bookedCount}}" class="state">
-      <view class="heading">没读到明细</view>
-      <view class="hint">请拍清整页，也可以看原单逐笔补录。</view>
+    <view wx:elif="{{!reviewBills.length && !bookedCount}}" class="state">
+      <view class="heading">{{task.retained ? '请对照原单补录' : '请重新拍摄整页'}}</view>
+      <view class="hint">一次拍一页，拍全四角、日期、路线和金额。</view>
       <button class="ui-button action" bindtap="retake">重新拍摄</button>
     </view>
 
-    <view wx:for="{{reviewBills}}" wx:key="id" wx:if="{{!item.skipped && (!onlyIssues || item.needsReview)}}"
-      class="trip {{item.needsReview ? 'attention' : ''}}" data-id="{{item.id}}" bindtap="editRow">
-      <button class="ui-button select" catchtap="toggle" data-id="{{item.id}}" aria-label="{{item.selected ? '取消选择' : '选中或核对'}}">
-        <view class="box {{item.selected ? 'checked' : ''}}">{{item.selected ? '✓' : ''}}</view>
-      </button>
-      <view class="trip-content">
-        <view class="spread heading">
-          <text class="trim {{item.flags.shipper ? 'flag' : ''}}">{{item.shipper || '待补托运人'}}</text>
-          <text class="{{item.flags.amount ? 'flag' : ''}}">{{item.amountText}}</text>
-        </view>
-        <view class="spread route">
-          <view class="places">
-            <text class="trim {{item.flags.from ? 'flag' : ''}}">{{item.from || '始发地'}}</text>
-            <text class="hint">→</text>
-            <text class="trim {{item.flags.to ? 'flag' : ''}}">{{item.to || '目的地'}}</text>
+    <block wx:for="{{reviewBills}}" wx:key="id">
+      <view wx:if="{{!item.skipped && (!onlyIssues || item.needsReview)}}"
+        class="trip {{item.needsReview ? 'attention' : ''}}" data-id="{{item.id}}" bindtap="editRow" aria-role="button">
+        <button class="ui-button select" catchtap="toggle" data-id="{{item.id}}" aria-label="{{(item.selected ? '取消选择' : '选中或核对') + '第 ' + item.position + ' 笔'}}">
+          <view class="box {{item.selected ? 'checked' : ''}}">{{item.selected ? '✓' : ''}}</view>
+        </button>
+        <view class="trip-content">
+          <view class="spread heading">
+            <text class="trim {{item.flags.shipper ? 'flag' : ''}}">{{item.shipper || '待补托运人'}}</text>
+            <text class="price {{item.flags.amount ? 'flag' : ''}}">{{item.amountText}}</text>
           </view>
-          <text class="hint">{{item.manual ? '补录' : ''}}第 {{item.position}} 笔 · <text class="{{item.flags.date ? 'flag' : ''}}">{{item.dateText}}</text></text>
-        </view>
-        <view class="spread">
-          <view class="places hint">
-            <image class="truck" src="/assets/icons/truck.svg" mode="aspectFit" />
-            <text class="trim {{item.flags.vehicleCargo ? 'flag' : ''}}">{{item.vehicleCargo || '未填车型'}}</text>
+          <view class="spread route">
+            <view class="places">
+              <text class="trim {{item.flags.from ? 'flag' : ''}}">{{item.from || '始发地'}}</text>
+              <text class="hint">→</text>
+              <text class="trim {{item.flags.to ? 'flag' : ''}}">{{item.to || '目的地'}}</text>
+            </view>
+            <text class="hint">{{item.manual ? '补录' : ''}}第 {{item.position}} 笔 · <text class="{{item.flags.date ? 'flag' : ''}}">{{item.dateText}}</text></text>
           </view>
-          <text class="badge {{item.checked ? 'done' : ''}}">{{item.reason}} ›</text>
+          <view class="spread">
+            <view class="places hint">
+              <image class="truck" src="/assets/icons/truck.svg" mode="aspectFit" />
+              <text class="trim {{item.flags.vehicleCargo ? 'flag' : ''}}">{{item.vehicleCargo || '未填车型'}}</text>
+            </view>
+            <view class="trip-status">
+              <text class="badge {{item.checked ? 'done' : ''}}">{{item.reason}}</text>
+              <text class="chevron" aria-hidden="true">›</text>
+            </view>
+          </view>
+          <view wx:if="{{item.validationMessage}}" class="error">{{item.validationMessage}}</view>
         </view>
-        <view wx:if="{{item.validationMessage}}" class="error">{{item.validationMessage}}</view>
       </view>
-    </view>
+    </block>
     <view wx:if="{{remaining && !onlyIssues}}" class="spread tools">
       <button wx:if="{{eligibleCount}}" class="ui-button link" disabled="{{merging}}" bindtap="toggleAll">{{allText}}</button>
       <button wx:if="{{remaining > 1}}" class="ui-button link" disabled="{{merging}}" bindtap="openDates">批量填日期</button>
       <button wx:if="{{undoAvailable}}" class="ui-button link" disabled="{{merging}}" bindtap="undoChange">撤销</button>
+    </view>
+    <view wx:if="{{!onlyIssues && skippedCount}}" class="group">
+      <block wx:for="{{reviewBills}}" wx:key="id">
+        <view class="spread" wx:if="{{item.skipped}}">
+          <text class="trim">已跳过第 {{item.position}} 笔 · {{item.shipper || '待补录'}}</text>
+          <button class="ui-button link" data-id="{{item.id}}" bindtap="restoreRow">恢复</button>
+        </view>
+      </block>
     </view>
     <view wx:if="{{!onlyIssues && (reviewBills.length || bookedCount)}}" class="note hint">
       <view>{{paper.written}}</view>
       <view wx:if="{{paper.detail}}">{{paper.detail}}</view>
       <view>可分批入账，收款另行登记</view>
     </view>
-    <view wx:if="{{!onlyIssues && skippedCount}}" class="group">
-      <view class="hint">已跳过 {{skippedCount}} 笔 · 不影响原账单</view>
-      <view class="spread" wx:for="{{reviewBills}}" wx:key="id" wx:if="{{item.skipped}}">
-        <text class="trim">{{item.position}}　{{item.shipper || '待补录'}}　{{item.amount ? item.amountText : ''}}</text>
-        <button class="ui-button link" data-id="{{item.id}}" bindtap="restoreRow">重新核对</button>
-      </view>
-    </view>
     <button wx:if="{{!onlyIssues && bookedCount}}" class="ui-button action light" disabled="{{merging}}" bindtap="showEntries">查看已入账 {{bookedCount}} 笔</button>
-    <button wx:if="{{!onlyIssues}}" class="ui-button action grey" disabled="{{merging}}" bindtap="addRow">＋ 补录一趟</button>
+    <button wx:if="{{!onlyIssues}}" class="ui-button action light" disabled="{{merging}}" bindtap="addRow">＋ 补录一趟</button>
     <view class="hint note">未入账的修改和跳过记录仅保存在本机</view>
     <bottom-action-bar safe-style="{{systemLayout.bottomSafeStyle}}">
       <view class="spread footer">
         <view>
           <button wx:if="{{onlyIssues}}" class="ui-button hint blue" data-filter="all" bindtap="setFilter">全部已选 {{selectedIds.length}} 笔 ›</button>
           <view wx:else class="hint">已选 {{selectedIds.length}} 笔 · 未收款</view>
-          <view class="sum {{total.length > 12 ? 'compact' : ''}}">{{total}}</view>
+          <view class="sum {{total.length > 11 ? 'compact' : ''}}">{{total}}</view>
         </view>
         <button wx:if="{{onlyIssues && !issueCount}}" class="ui-button action" data-filter="all" bindtap="setFilter">返回全部确认</button>
         <button wx:elif="{{issueCount && !merging && (onlyIssues || !selectedIds.length)}}" class="ui-button action" bindtap="openNext">{{onlyIssues ? '核对下一笔' : '开始核对'}}</button>

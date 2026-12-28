@@ -40,7 +40,14 @@ module.exports = function watch(service, { unread = false, update, error }) {
         const active = tasks.filter(task => task.status === 'processing');
         for (let i = 0; i < Math.min(active.length, 4); i += 1) {
           const task = active[offset++ % active.length];
-          const result = await service.getOcrTask(task.id, { owner, summary: true });
+          let result;
+          try {
+            result = await service.getOcrTask(task.id, { owner, summary: true });
+          } catch (failure) {
+            if (![404, 410].includes(failure.statusCode)) throw failure;
+            // A missing task must not stop progress updates for other uploads.
+            result = { ...task, status: 'unavailable' };
+          }
           if (!current()) return;
           tasks[tasks.indexOf(task)] = result;
         }

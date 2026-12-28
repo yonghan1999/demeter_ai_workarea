@@ -2,17 +2,17 @@ const profileService = require('../../services/profile-service');
 const { withSystemLayout, safeBack } = require('../../utils/system');
 
 Page(withSystemLayout({
-  data: { nickname: '', loading: true, saving: false, loadFailed: false, errorMessage: '' },
+  data: { nickname: '', displayName: '', saved: false, loading: true, saving: false, loadFailed: false, errorMessage: '' },
 
   async onShow() {
     const sequence = this.sequence = (this.sequence || 0) + 1;
     this.user = null;
-    this.setData({ nickname: '', loading: true, saving: false, loadFailed: false, errorMessage: '' });
+    this.setData({ nickname: '', displayName: '', saved: false, loading: true, saving: false, loadFailed: false, errorMessage: '' });
     try {
       const user = await profileService.getProfile();
       if (sequence !== this.sequence) return;
       this.user = user;
-      this.setData({ nickname: user.displayName === '微信用户' ? '' : user.displayName });
+      this.setData({ displayName: user.displayName, nickname: user.displayName === '微信用户' ? '' : user.displayName });
     } catch (error) {
       if (sequence !== this.sequence) return;
       this.setData({ loadFailed: true, errorMessage: '昵称加载失败，请重试' });
@@ -30,13 +30,13 @@ Page(withSystemLayout({
   },
 
   onNicknameInput(event) {
-    if (this.data.loading || this.data.saving) return;
-    this.setData({ nickname: event.detail.value, errorMessage: '' });
+    if (this.data.loading || this.data.saving || this.data.loadFailed || event.detail.value === this.data.nickname) return;
+    this.setData({ nickname: event.detail.value, saved: false, errorMessage: '' });
   },
 
   onNicknameReview(event) {
     if (event.detail.pass === false) {
-      this.setData({ nickname: '', errorMessage: '昵称未通过微信校验，请重新填写' });
+      this.setData({ nickname: '', saved: false, errorMessage: '昵称未通过微信校验，请重新填写' });
     }
   },
 
@@ -53,8 +53,7 @@ Page(withSystemLayout({
       const user = await profileService.saveNickname(nickname, this.user);
       if (sequence !== this.sequence) return;
       this.user = user;
-      this.setData({ nickname: user.displayName });
-      wx.showToast({ title: '昵称已保存', icon: 'success' });
+      this.setData({ nickname: user.displayName, displayName: user.displayName, saved: true });
     } catch (error) {
       if (sequence !== this.sequence) return;
       this.setData({
@@ -64,7 +63,7 @@ Page(withSystemLayout({
       });
       if (error.code === 'AUTH_IDENTITY_CHANGED') {
         this.user = null;
-        this.setData({ nickname: '' });
+        this.setData({ nickname: '', displayName: '', saved: false });
       }
     } finally {
       if (sequence === this.sequence) this.setData({ saving: false });

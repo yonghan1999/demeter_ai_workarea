@@ -1,0 +1,15 @@
+@import "../../styles/button.wxss";
+.fields { height: min(59vh, 510px); margin-top: 5px; }
+.field {
+  display: flex; align-items: center; gap: 16px;
+  height: 54px; margin-bottom: 14px; padding: 0 14px;
+  font-size: 15px; background: #f3f6fa; border-radius: 13px; color: #5c6a80;
+}
+.field input { flex: 1; min-width: 0; text-align: right; font-size: 16px; color: #244fe5; }
+.heading { font-size: 16px; font-weight: 700; margin: 28px 0 19px; }
+.heading + status-segmented { display: block; margin-bottom: 38px; }
+.actions { display: flex; flex: none; gap: 10px; padding-top: 12px; border-top: 1px solid #e3e8ef; }
+.ui-button.reset, .ui-button.apply { border-radius: 14px; height: 52px; line-height: 52px; font-size: 16px; font-weight: 700; }
+.ui-button.reset { flex: 1; background: #f3f6fa; }
+.ui-button.apply { flex: 1.8; background: #244fe5; color: #fff; }
+.error { color: #c63830; margin-top: 12px; }

@@ -6,26 +6,29 @@
     <state-panel wx:elif="{{!tasks.length}}" title="还没有识别任务" subtitle="拍摄手写账本，核对后再入账。" />
     <block wx:else>
       <view class="summary">
-        <view class="summary-title">{{waiting ? waiting + ' 个任务待核对' : activeCount ? activeCount + ' 个任务识别中' : '识别记录'}}</view>
-        <view class="summary-copy">{{activeCount && waiting ? '另有 ' + activeCount + ' 个任务正在识别' : activeCount ? '可先离开，稍后回来查看。' : waiting ? '请核对后再入账。' : '可点开查看原单与入账明细。'}}</view>
         <image src="/assets/ocr-truck.png" mode="aspectFit" />
+        <view class="summary-title">{{waiting ? waiting + ' 个任务待核对' : activeCount ? '正在识别' : unavailable ? '有任务暂时不可用' : tasks[0].status === 'failed' && !tasks[0].merged ? '识别中断' : '识别已完成'}}</view>
+        <view class="summary-copy">{{activeCount && waiting ? '另有 ' + activeCount + ' 个任务正在识别' : activeCount ? '可先离开，稍后回来查看。' : waiting ? '请核对后再入账。' : '没有待核对的账单。'}}</view>
         <view class="latest">{{tasks[0].time}}</view>
       </view>
       <view wx:if="{{notice}}" class="notice" bindtap="loadTasks">{{notice}} 点此重新加载</view>
       <view class="spread title"><text>最近任务</text><text class="hint">按提交时间排序</text></view>
-      <view class="entry" wx:for="{{tasks}}" wx:key="id" data-id="{{item.id}}" bindtap="review">
+      <view class="entry {{index === 0 ? 'featured' : ''}}" wx:for="{{tasks}}" wx:key="id" data-id="{{item.id}}" bindtap="review" aria-role="button">
         <view class="spread">
           <view class="stamp">
             <text wx:if="{{item.merged}}" class="tick">✓</text>
             <image wx:else src="/assets/icons/image.svg" mode="aspectFit" />
-            {{item.time}}
+            <text>{{item.time}}</text>
           </view>
           <text class="tag {{item.merged ? 'done' : item.status}}">{{item.label}}</text>
+          <text wx:if="{{index !== 0}}" class="chevron" aria-hidden="true">›</text>
         </view>
-        <view wx:if="{{item.info}}" class="hint info">{{item.info}}</view>
+        <view class="info">{{item.info}}</view>
         <view wx:if="{{item.status === 'processing'}}" class="track"><view class="pulse"></view></view>
-        <button wx:if="{{item.action}}" class="ui-button action light">{{item.action}}</button>
-        <button wx:if="{{item.retryable}}" disabled="{{!!retryingId}}" class="ui-button action light" data-id="{{item.id}}" catchtap="retryTask">{{retryingId === item.id ? '提交中…' : '重新识别'}}</button>
+        <block wx:elif="{{index === 0}}">
+          <button wx:if="{{item.action}}" class="ui-button action light" data-id="{{item.id}}" catchtap="review">{{item.action}}</button>
+          <button wx:if="{{item.retryable}}" disabled="{{!!retryingId}}" class="ui-button action light" data-id="{{item.id}}" catchtap="retryTask">{{retryingId === item.id ? '提交中…' : '重新识别'}}</button>
+        </block>
       </view>
     </block>
   </view>

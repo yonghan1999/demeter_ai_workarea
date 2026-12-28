@@ -1,127 +1,121 @@
-﻿<view class="page form-page">
-  <app-nav title="{{title}}" nav-style="{{systemLayout.navStyle || ''}}" bind:back="back" />
-  <view wx:if="{{pendingSave}}" class="form-recovery-wrap">
-    <view class="form-recovery-notice">
-      <view class="form-recovery-title">上次保存结果尚未确认</view>
+<view class="page form-page">
+  <app-nav title="{{saveConflict && !pendingSave ? '核对改动' : title}}" nav-style="{{systemLayout.navStyle || ''}}" bind:back="back" />
+
+  <view wx:if="{{loading}}" class="form-state"><view class="state-spinner"></view>正在加载账单…</view>
+  <view wx:elif="{{loadFailed}}" class="form-state">
+    <view class="state-title">账单加载失败</view>
+    <text>{{errorSummary || '请检查网络连接后重试'}}</text>
+    <button class="ui-button form-action" bindtap="retryLoad">重新加载</button>
+  </view>
+
+  <view wx:elif="{{ready && saveConflict && !pendingSave}}" class="conflict-page">
+    <view class="conflict-title">其他设备更新了这笔账</view>
+    <view class="conflict-copy">{{errorSummary || '本机修改还没保存。请核对差异，再决定保留哪份。'}}</view>
+    <view class="form-card conflict-card">
+      <view class="conflict-shipper">{{conflictLatestBill.shipper || form.shipper}}</view>
+      <view class="conflict-code mono">{{billCodeDisplay}}</view>
+      <block wx:if="{{conflictLatestBill}}">
+        <view class="compare-row compare-heading"><text>字段</text><text>本机草稿</text><text>最新账单</text></view>
+        <view wx:for="{{conflictRows}}" wx:key="key" class="compare-row {{item.changed ? 'changed' : ''}}">
+          <text>{{item.label}}</text><text>{{item.local}}</text><text>{{item.remote}}</text>
+        </view>
+      </block>
+      <button wx:else class="ui-button form-action" disabled="{{conflictLatestLoading || submitting}}" bindtap="loadConflictLatest">{{conflictLatestLoading ? '正在加载…' : '查看最新账单'}}</button>
+    </view>
+    <view wx:if="{{conflictLatestBill}}" class="conflict-copy">{{conflictDraftText}}。载入最新账单会放弃本机草稿。</view>
+    <view class="conflict-actions">
+      <button class="ui-button form-action" disabled="{{submitting || conflictLatestLoading}}" bindtap="keepDraftAndReturn">保留草稿，返回核对</button>
+      <button wx:if="{{conflictLatestBill}}" class="ui-button form-action secondary" disabled="{{submitting}}" bindtap="reloadLatestBill">放弃草稿，载入最新</button>
+    </view>
+  </view>
+
+  <view wx:elif="{{ready}}" class="form-content">
+    <view wx:if="{{pendingSave}}" class="form-notice attention">
+      <view class="notice-title">上次保存结果尚未确认</view>
       <text>可能属于另一笔账单。请先确认上次提交，再继续保存当前表单。</text>
-      <button class="ui-button form-recovery-button" disabled="{{submitting}}" bindtap="recoverPendingSave">{{submitting ? '正在确认…' : '确认上次保存'}}</button>
+    </view>
+    <view wx:if="{{recoveredCreate}}" class="form-notice">
+      <text>{{errorSummary}}</text>
+      <button class="ui-button form-action secondary" bindtap="startAnotherBill">开始另一笔账单</button>
+    </view>
+    <view class="form-card amount-card" bindtap="focusAmount">
+      <view class="amount-label">运费金额（元）</view>
+      <view wx:if="{{!amountFocused && amountDisplay}}" class="amount-formatted {{amountDisplay.length > 11 ? 'long-amount' : ''}}">{{amountDisplay}}</view>
+      <input wx:else id="bill-amount-input" class="amount-input {{amountDisplay.length > 11 ? 'long-amount' : ''}}"
+        type="digit" data-field="amount" value="{{form.amount}}" disabled="{{submitting || pendingSave || recoveredCreate}}"
+        focus="{{amountFocused}}" adjust-position="{{true}}" cursor-spacing="32" confirm-type="done"
+        maxlength="11" aria-label="运费金额（元）" placeholder="0.00" placeholder-style="color:#d8e3ff"
+        bindfocus="onAmountFocus" bindblur="onAmountBlur" bindinput="setField" />
+      <view class="amount-hint">{{paidLabel ? '已收 ' + paidLabel + '，运费不能低于已收金额。' : '保存为未收款，收到运费后再登记。'}}</view>
+    </view>
+    <view class="form-card transport-card">
+      <button class="ui-button form-field" data-mode="shipper" bindtap="openSuggestionSheet">
+        <text>托运人</text>
+        <text class="field-value {{form.shipper ? '' : 'prompt'}} {{errors.shipper ? 'invalid' : ''}}">{{form.shipper || '选择或输入'}}</text>
+        <image wx:if="{{!form.shipper}}" class="arrow" src="/assets/icons/back.svg" />
+      </button>
+      <picker mode="date" value="{{form.date}}" disabled="{{submitting || pendingSave || recoveredCreate}}" bindchange="setDate">
+        <view class="form-field">
+          <text>运输日期</text>
+          <text class="field-value {{form.date ? '' : 'prompt'}} {{errors.date ? 'invalid' : ''}}">{{dateLabel || '请选择'}}</text>
+        </view>
+      </picker>
+      <view class="form-field">
+        <label for="vehicle-cargo">车型</label>
+        <input id="vehicle-cargo" class="field-value" data-field="vehicleCargo" value="{{form.vehicleCargo}}"
+          placeholder="选填" placeholder-style="color:#5c6a80" maxlength="120" disabled="{{submitting || pendingSave || recoveredCreate}}" bindinput="setField" />
+      </view>
+    </view>
+
+    <view class="form-card route-card">
+      <view class="station-line"></view>
+      <button class="ui-button form-field" data-mode="from" bindtap="openSuggestionSheet">
+        <view class="station"></view><text>始发地</text>
+        <text class="field-value {{form.from ? '' : 'prompt'}} {{errors.from ? 'invalid' : ''}}">{{form.from || '选择或输入'}}</text>
+        <image wx:if="{{!form.from}}" class="arrow" src="/assets/icons/back.svg" />
+      </button>
+      <button class="ui-button form-field" data-mode="to" bindtap="openSuggestionSheet">
+        <view class="station destination"></view><text>目的地</text>
+        <text class="field-value {{form.to ? '' : 'prompt'}} {{errors.to ? 'invalid' : ''}}">{{form.to || '选择或输入'}}</text>
+        <image wx:if="{{!form.to}}" class="arrow" src="/assets/icons/back.svg" />
+      </button>
+    </view>
+    <view wx:if="{{errorSummary && !recoveredCreate}}" class="form-notice {{draftRestored && !errors.amount && !errors.to ? 'attention' : 'error'}}" role="alert">{{errorSummary}}</view>
+    <view wx:else class="bill-code {{mode === 'edit' ? 'mono' : ''}}">{{billCodeDisplay}}</view>
+    <view class="form-bottom">
+      <picker wx:if="{{nextField === 'date' && !pendingSave && !recoveredCreate}}" mode="date" value="{{form.date}}" bindchange="setDate" disabled="{{submitting}}">
+        <view class="date-action">{{saveText}}</view>
+      </picker>
+      <button wx:else class="ui-button form-action" disabled="{{submitting}}" bindtap="primaryAction">{{submitting ? saveText : pendingSave ? '确认上次保存' : recoveredCreate ? '返回账本' : saveText}}</button>
     </view>
   </view>
 
-  <view wx:if="{{ready}}" class="form-content">
-    <view wx:if="{{errorSummary}}" class="form-error-summary">{{errorSummary}}</view>
-    <view wx:if="{{saveConflict}}" class="conflict-panel">
-      <view class="conflict-banner">
-        <view class="conflict-title">账单已发生变化</view>
-        <view class="conflict-copy">其他设备刚刚保存了更新，请先核对最新内容。</view>
-      </view>
-      <view class="conflict-latest-card">
-        <view class="conflict-label">最新账单</view>
-        <view wx:if="{{conflictLatestLoading}}" class="conflict-loading">正在加载最新账单…</view>
-        <view wx:else class="conflict-latest-text">{{conflictLatestText || '点击下方按钮加载最新账单'}}</view>
-        <view wx:if="{{conflictDraftText}}" class="conflict-draft-text">{{conflictDraftText}}</view>
-      </view>
-      <button class="ui-button conflict-primary" disabled="{{submitting || conflictLatestLoading}}" bindtap="conflictPrimaryAction">{{conflictPrimaryText}}</button>
-      <button class="ui-button conflict-secondary" disabled="{{submitting}}" bindtap="keepDraftAndReturn">保留草稿，返回核对</button>
+  <bottom-sheet visible="{{suggestionOpen}}" title="{{suggestionTitle}}" safe-style="{{systemLayout.bottomSafeStyle}}" bind:close="closeSuggestionSheet">
+    <view class="form-sheet-search">
+      <image src="/assets/icons/search.svg" mode="aspectFit" />
+      <input class="form-sheet-search-input" value="{{suggestionQuery}}" placeholder="{{suggestionPlaceholder}}"
+        maxlength="{{suggestionMode === 'shipper' ? 120 : 64}}" placeholder-style="color:#5c6a80" disabled="{{resolving}}"
+        bindinput="setSuggestionQuery" bindconfirm="onSuggestionConfirm" confirm-type="done" />
+      <button wx:if="{{suggestionQuery}}" class="ui-button form-sheet-confirm" bindtap="onSuggestionConfirm" disabled="{{resolving}}">{{resolving ? '校验中…' : '确认'}}</button>
     </view>
-    <button class="ui-button form-recovery-button" wx:if="{{recoveredCreate}}" disabled="{{submitting}}" bindtap="startAnotherBill">开始另一笔账单</button>
-    <view class="bill-code mono">{{billCodeDisplay}}</view>
-    <button class="ui-button form-recovery-button" wx:if="{{mode === 'edit' && !pendingSave && !saveConflict}}" disabled="{{submitting}}" bindtap="copyTrip">照这趟再记</button>
-
-    <view class="form-card amount-card {{errors.amount ? 'field-error-card' : ''}}" bindtap="focusAmount">
-      <view class="form-label">账单金额</view>
-      <view class="amount-input-row">
-        <text>¥</text>
-        <input
-          id="bill-amount-input"
-          class="amount-input mono"
-          type="digit"
-          inputmode="decimal"
-          data-field="amount"
-          value="{{form.amount}}"
-          disabled="{{submitting}}"
-          focus="{{amountFocused}}"
-          adjust-position="{{true}}"
-          cursor-spacing="32"
-          confirm-type="done"
-          placeholder="0.00"
-          placeholder-style="color:#17213a"
-          maxlength="12"
-          bindfocus="onAmountFocus"
-          bindblur="onAmountBlur"
-          bindinput="setField"
-        />
-      </view>
-    </view>
-
-    <view class="form-card status-card">
-      <view class="form-label">支付状态</view>
-      <view wx:if="{{form.status === 'partially_paid'}}" class="partial-payment-state">部分收款 · 请在首页登记剩余收款</view>
-      <view wx:else class="status-toggle">
-        <button class="ui-button status-button {{unpaidClass}}" data-status="unpaid" bindtap="setStatus"><text>未收款</text></button>
-        <button class="ui-button status-button {{paidClass}}" data-status="paid" bindtap="setStatus"><text>已收款</text></button>
-      </view>
-    </view>
-
-    <view class="form-card form-section">
-      <view class="form-label section-label">托运信息</view>
-      <view class="form-field shipper-field">
-        <view class="field-label">托运人</view>
-        <view class="input-shell {{errors.shipper ? 'field-error-shell' : ''}}" data-mode="shipper" bindtap="openSuggestionSheet"><image class="field-icon" src="/assets/icons/person.svg" mode="aspectFit" /><text class="field-value {{form.shipper ? '' : 'field-placeholder'}}">{{form.shipper || '请选择或输入托运人'}}</text></view>
-      </view>
-      <view class="form-field">
-        <view class="field-label">车型</view>
-        <view class="input-shell"><image class="field-icon" src="/assets/icons/truck.svg" mode="aspectFit" /><input class="field-input" data-field="vehicleCargo" value="{{form.vehicleCargo}}" placeholder="请输入车型" maxlength="40" disabled="{{submitting}}" bindinput="setField" /></view>
-      </view>
-      <view class="form-field">
-        <view class="field-label">日期</view>
-        <picker mode="date" value="{{form.date}}" disabled="{{submitting}}" bindchange="setDate"><view class="input-shell date-field {{errors.date ? 'field-error-shell' : ''}}"><image class="field-icon" src="/assets/icons/calendar.svg" mode="aspectFit" /><text class="mono">{{form.date || '请选择运输日期'}}</text></view></picker>
-      </view>
-    </view>
-
-    <view class="form-card form-section route-section">
-      <view class="form-label section-label">运输路线</view>
-      <view class="form-field">
-        <view class="field-label">始发地</view>
-        <view class="input-shell {{errors.from ? 'field-error-shell' : ''}}" data-mode="from" bindtap="openSuggestionSheet"><image class="field-icon" src="/assets/icons/location.svg" mode="aspectFit" /><text class="field-value {{form.from ? '' : 'field-placeholder'}}">{{form.from || '请选择始发地'}}</text></view>
-      </view>
-      <view class="route-divider"><view class="route-line"></view><text class="route-copy">↓ 发往</text><view class="route-line"></view></view>
-      <view class="form-field">
-        <view class="field-label">目的地</view>
-        <view class="input-shell {{errors.to ? 'field-error-shell' : ''}}" data-mode="to" bindtap="openSuggestionSheet"><image class="field-icon" src="/assets/icons/location.svg" mode="aspectFit" /><text class="field-value {{form.to ? '' : 'field-placeholder'}}">{{form.to || '请选择目的地'}}</text></view>
-      </view>
-    </view>
-  </view>
-
-  <bottom-sheet visible="{{suggestionOpen}}" title="{{suggestionTitle}}" subtitle="{{suggestionMode === 'shipper' ? '选择或输入托运人' : '选择运输城市'}}" safe-style="{{systemLayout.bottomSafeStyle}}" bind:close="closeSuggestionSheet">
-      <view class="form-sheet-search">
-        <image src="/assets/icons/search.svg" mode="aspectFit" />
-        <input class="form-sheet-search-input" value="{{suggestionQuery}}" focus placeholder="{{suggestionPlaceholder}}" bindinput="setSuggestionQuery" bindconfirm="onSuggestionConfirm" confirm-type="done" />
-        <button class="ui-button form-sheet-confirm" bindtap="onSuggestionConfirm" disabled="{{!suggestionQuery}}">确认</button>
-      </view>
-      <view class="form-sheet-caption">{{suggestionCaption}}</view>
-      <scroll-view class="form-sheet-list" scroll-y>
-        <button class="ui-button form-sheet-item" wx:for="{{suggestionItems}}" wx:key="id" data-value="{{item.value}}" bindtap="chooseFormSuggestion">
-          <view>{{item.label}}</view>
-          <text>{{item.meta}}</text>
-        </button>
-        <view wx:if="{{suggestionItems.length === 0 && !suggestionQuery}}" class="form-sheet-empty">暂无匹配项</view>
-      </scroll-view>
+    <view class="form-sheet-caption">{{suggestionQuery ? '匹配结果' : suggestionCaption}}</view>
+    <scroll-view class="form-sheet-list" scroll-y>
+      <button class="ui-button form-sheet-item" wx:for="{{suggestionItems}}" wx:key="id" data-value="{{item.value}}" bindtap="chooseFormSuggestion">
+        <image src="/assets/icons/{{suggestionMode === 'shipper' ? 'person' : 'pin'}}{{index === 0 ? '-blue' : ''}}.svg" />
+        <text>{{item.label}}</text>
+        <image wx:if="{{index === 0}}" class="arrow" src="/assets/icons/back.svg" />
+      </button>
+      <view wx:if="{{suggestionLoading}}" class="sheet-note">正在查找…</view>
+      <button wx:elif="{{suggestionError}}" class="ui-button retry-suggestion" bindtap="refreshSuggestionItems">{{suggestionError}}</button>
+      <view wx:elif="{{!suggestionItems.length}}" class="sheet-note">{{suggestionQuery ? '暂无匹配项，点确认使用输入内容' : '暂无记录，请直接输入'}}</view>
+    </scroll-view>
   </bottom-sheet>
 
-  <view wx:if="{{loading}}" class="form-state"><view class="state-spinner"></view><text>正在加载账单</text></view>
-  <view wx:if="{{loadFailed}}" class="form-state"><view class="form-state-title">页面加载失败</view><text>{{errorSummary || '请检查后重试'}}</text><view class="form-state-actions"><button class="ui-button" bindtap="retryLoad">重试</button><button class="ui-button secondary" bindtap="back">返回</button></view></view>
-
-  <view wx:if="{{ready}}" class="form-bottom"><button class="ui-button primary-button {{saveDisabledClass}}" disabled="{{submitting}}" bindtap="save">{{saveText}}</button></view>
-
-  <view wx:if="{{leaveConfirmOpen}}" class="leave-mask" catchtap="stayEditing">
-    <view class="leave-sheet" catchtap="stopPropagation">
-      <view class="leave-title">放弃更改？</view>
-      <view class="leave-copy">可以继续编辑，或确认返回账单列表。</view>
-      <view class="leave-actions">
-        <button class="ui-button leave-stay" bindtap="stayEditing">继续编辑</button>
-        <button class="ui-button leave-discard" bindtap="discardAndLeave">放弃离开</button>
-      </view>
+  <bottom-sheet visible="{{leaveConfirmOpen}}" title="放弃更改？" safe-style="{{systemLayout.bottomSafeStyle}}" bind:close="stayEditing">
+    <view class="leave-copy">本次未保存的内容将会丢失。</view>
+    <view class="leave-actions">
+      <button class="ui-button form-action secondary" bindtap="stayEditing">继续编辑</button>
+      <button class="ui-button form-action danger" bindtap="discardAndLeave">放弃离开</button>
     </view>
-  </view>
+  </bottom-sheet>
 </view>

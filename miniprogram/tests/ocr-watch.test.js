@@ -55,6 +55,24 @@ test('101 tasks load in two pages, only active task polls; 429 respects Retry-Af
   assert.equal(unread[0].id, 'task-4');
 });
 
+test('an unavailable upload does not stop the other active task from becoming reviewable', async t => {
+  const clock = timers(t);
+  const tasks = ['old', 'live'].map(id => ({ id, status: 'processing' }));
+  setup([], { request: ({ url }) => {
+    if (url === '/ocr/tasks') return { data: { content: tasks, totalPages: 1 } };
+    if (url === '/ocr/tasks/old') throw Object.assign(new Error('missing'), { statusCode: 410 });
+    if (url === '/ocr/tasks/live') return { data: { id: 'live', status: 'succeeded', review: { candidateCount: 2 } } };
+  } });
+  const list = page('ocr-tasks');
+  await list.onShow();
+  assert.equal(list.data.activeCount, 2);
+  await clock.run(2000);
+  assert.equal(list.data.tasks[0].label, '暂时不可用');
+  assert.equal(list.data.tasks[1].action, '核对 2 笔');
+  assert.equal(list.data.waiting, 1);
+  assert.equal(clock.scheduled.size, 0);
+});
+
 test('OCR failure leaves a working home ledger, and old requests cannot repopulate an account', async t => {
   const clock = timers(t);
   let release;
@@ -96,9 +114,28 @@ test('opening a finished task is not completion; its remaining rows stay on the 
   home.resumeOcr();
   assert.equal(env.nav.at(-1), '/pages/ocr-review/index?id=paper');
   home.captureOcr();
-  assert.equal(env.nav.at(-1), '/pages/ocr-camera/index?capture=1');
+  assert.equal(env.nav.at(-1), '/pages/ocr-camera/index');
   home.copyTrip();
   assert.equal(env.nav.at(-1), '/pages/bill-form/index?mode=create&copyId=83');
+});
+
+test('legacy records remain listed but cannot displace an actionable review on an empty ledger', async () => {
+  const tasks = ['old', 'new'].map(id => ({ id, status: 'succeeded', review: { candidateCount: 10 } }));
+  const env = setup([], { history: [], request: ({ url }) => {
+    if (url === '/ocr/tasks') return { data: { content: tasks, totalPages: 1 } };
+  } });
+  env.storage.set('demeter:ocr:merged-tasks:v1', [{ taskId: 'old', billIds: ['legacy-line'] }]);
+  const home = page('home');
+  await home.loadData();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(home.data.ocrResume, { id: 'new', count: 10 });
+  const list = page('ocr-tasks');
+  await list.onShow();
+  assert.equal(list.data.waiting, 1);
+  assert.equal(list.data.tasks[0].label, '旧版记录');
+  tasks.pop();
+  await home.loadOcr();
+  assert.equal(home.data.ocrResume, null);
 });
 
 test('expired tasks explain retention, omit retry and offer a new capture', async () => {

@@ -9,7 +9,12 @@ Page(withSystemLayout({
     imagePaths: [],
     totalCount: 0,
     outstandingLabel: '¥0.00',
+    settlementUnit: '',
+    severalShippers: false,
+    confirmShare: false,
+    activePage: 0,
     sharing: false,
+    shareOpened: false,
     shareMessage: '',
     shareFailed: false,
     zoomed: false,
@@ -56,6 +61,12 @@ Page(withSystemLayout({
       this.cleanupExport(this.generated);
       this.setData({
         state: 'failed',
+        confirmShare: false,
+        zoomed: false,
+        settlementUnit: '',
+        outstandingLabel: '',
+        totalCount: 0,
+        shareOpened: false,
         imagePaths: [],
         errorMessage: error.message || '导出任务已失效'
       });
@@ -89,6 +100,8 @@ Page(withSystemLayout({
         state: 'ready',
         imagePaths: generated.imagePaths,
         totalCount: generated.totalCount,
+        settlementUnit: generated.settlementUnit || '运输对账单',
+        severalShippers: generated.shipperCount > 1,
         outstandingLabel: money(generated.summary.outstandingAmount),
         progressText: '',
         shareMessage: '',
@@ -108,9 +121,19 @@ Page(withSystemLayout({
     }
   },
 
+  reviewShare() {
+    if (this.data.state !== 'ready' || this.data.sharing || !this.checkOwner()) return;
+    this.setData({ confirmShare: true, shareMessage: '' });
+  },
+
+  cancelShare() {
+    if (!this.data.sharing) this.setData({ confirmShare: false });
+  },
+
   share() {
     if (this.unloaded || this.data.sharing || !this.generated || !this.generated.pdfPath) return;
     if (!this.checkOwner()) return;
+    this.setData({ confirmShare: false });
     if (typeof wx.shareFileMessage !== 'function') {
       this.setData({ shareMessage: '当前微信版本不支持文件分享，请更新微信后重试', shareFailed: false });
       return;
@@ -129,7 +152,9 @@ Page(withSystemLayout({
         fileName: `运输对账单-${fileDate}.pdf`,
         fileType: 'pdf',
         success: () => {
-          if (!this.unloaded && this.checkOwner()) this.setData({ shareMessage: '已打开文件分享', shareFailed: false });
+          if (!this.unloaded && this.checkOwner()) {
+            this.setData({ shareOpened: true, shareMessage: '已打开微信分享', shareFailed: false });
+          }
         },
         fail: (error) => {
           if (this.unloaded || !this.checkOwner()) return;
@@ -159,12 +184,28 @@ Page(withSystemLayout({
     }
   },
 
+  returnToLedger() {
+    if (!this.data.sharing) wx.reLaunch({ url: '/pages/home/index' });
+  },
+
   dismissShareMessage() {
     this.setData({ shareMessage: '', shareFailed: false });
   },
 
-  toggleZoom() {
-    this.setData({ zoomed: !this.data.zoomed });
+  toggleZoom(event) {
+    if (this.data.state !== 'ready' || !this.checkOwner()) return;
+    const index = event && event.currentTarget && event.currentTarget.dataset.index;
+    if (this.data.zoomed) {
+      this.setData({ zoomed: false });
+      return;
+    }
+    this.setData({ zoomed: true, activePage: Number(index || 0) });
+  },
+
+  changePage(event) {
+    const index = this.data.activePage + Number(event.currentTarget.dataset.delta);
+    if (index < 0 || index >= this.data.imagePaths.length) return;
+    this.setData({ activePage: index });
   },
 
   onUnload() {
@@ -181,6 +222,8 @@ Page(withSystemLayout({
   },
 
   back() {
+    if (this.data.confirmShare) return this.cancelShare();
+    if (this.data.zoomed) return this.toggleZoom();
     safeBack();
   }
 }));

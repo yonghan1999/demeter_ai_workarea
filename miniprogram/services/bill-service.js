@@ -110,7 +110,9 @@ async function listBills(filters = {}) {
     requireSameActor(actorId);
     pages.push(...responses);
   }
-  return pages.flatMap((page) => page.content);
+  const bills = pages.flatMap((page) => page.content);
+  // Server-side shipper filtering also matches names containing the search text.
+  return filters.exactShipper ? bills.filter(bill => bill.shipper === filters.shipper) : bills;
 }
 
 async function listBillsPage(filters = {}, page = 0, size = 100, expectedActor = '') {
@@ -320,6 +322,7 @@ async function updateBill(id, payload, original, idempotencyKey = '') {
 }
 
 async function deleteBill(id) {
+  assertNoPendingPayment([id]);
   const response = await api.request({
     url: `/bills/${id}`,
     method: 'DELETE',
@@ -336,6 +339,7 @@ async function deleteBills(ids) {
   if (numericIds.some((id) => !Number.isInteger(id) || id <= 0)) {
     throw new Error('账单编号无效');
   }
+  assertNoPendingPayment(numericIds);
   const response = await api.request({
     url: '/bills/batch-delete',
     method: 'POST',
@@ -373,9 +377,27 @@ async function prepareLegacyPayment(id, command, storageKey, includeBill) {
   return { command, bill, pending: true, legacyOcr: true };
 }
 
-async function preparePaymentCommand(id, idempotencyKey = '', persist = false, includeBill = false) {
-  const storageKey = await actorStorageKey(PENDING_PAYMENT_PREFIX, `:${Number(id)}`);
+function paymentKey(owner, id) {
+  return `${PENDING_PAYMENT_PREFIX}:${owner}:${Number(id)}`;
+}
+
+function hasPendingPayment(id) {
   const owner = currentActorId();
+  if (!owner) return false;
+  const command = wx.getStorageSync(paymentKey(owner, id));
+  return !!command && command.owner === owner && Number(command.billId) === Number(id);
+}
+
+function assertNoPendingPayment(ids) {
+  if (ids.some(hasPendingPayment)) {
+    throw pendingError('PENDING_PAYMENT', '账单有待确认收款，请先到详情核对');
+  }
+}
+
+async function preparePaymentCommand(id, idempotencyKey = '', persist = false, includeBill = false) {
+  const owner = await activeActorId();
+  requireSameActor(owner);
+  const storageKey = paymentKey(owner, id);
   const pending = wx.getStorageSync(storageKey);
   if (pending) {
     if (pending.owner !== owner) {
@@ -421,6 +443,15 @@ async function preparePayment(id, idempotencyKey = '') {
   return preparePaymentCommand(id, idempotencyKey, false, true);
 }
 
+function verifyReceipt(receipt, command) {
+  if (!receipt || Number(receipt.billId) !== Number(command.billId)
+      || receipt.currency !== 'CNY' || Number(receipt.amount) !== Number(command.amount)
+      || receipt.method !== command.payload.method || !receipt.paidAt
+      || !['active', 'reversed'].includes(receipt.status)) {
+    throw pendingError('UNVERIFIED_PAYMENT', '收款回执无法核对，请用原记录重新确认。');
+  }
+}
+
 async function markPaid(id, commandOrKey = '') {
   const command = typeof commandOrKey === 'object' && commandOrKey !== null
     ? commandOrKey
@@ -434,7 +465,7 @@ async function markPaid(id, commandOrKey = '') {
   if (!command.idempotencyKey || !Number.isFinite(Number(command.amount)) || Number(command.amount) <= 0) {
     throw new Error('收款命令无效');
   }
-  const storageKey = await actorStorageKey(PENDING_PAYMENT_PREFIX, `:${Number(id)}`);
+  const storageKey = paymentKey(command.owner, id);
   const pending = wx.getStorageSync(storageKey);
   if (pending && JSON.stringify(pending) !== JSON.stringify(command)) {
     throw pendingError('PENDING_PAYMENT', '请先确认上一次收款结果');
@@ -447,6 +478,11 @@ async function markPaid(id, commandOrKey = '') {
     throw new Error('收款命令内容无效');
   }
   wx.setStorageSync(storageKey, frozen);
+  // An older in-flight replay must never clear a newer collection on the same bill.
+  const clearIfCurrent = () => {
+    const current = wx.getStorageSync(storageKey);
+    if (current && current.idempotencyKey === frozen.idempotencyKey) wx.removeStorageSync(storageKey);
+  };
   let receipt;
   try {
     receipt = await api.request({
@@ -457,22 +493,24 @@ async function markPaid(id, commandOrKey = '') {
     });
   } catch (error) {
     if (!isUncertainResult(error) && error.code !== 'AUTH_IDENTITY_CHANGED'
-      && currentActorId() === frozen.owner) wx.removeStorageSync(storageKey);
+      && currentActorId() === frozen.owner) clearIfCurrent();
     throw error;
   }
   // Refresh may fail after payment commits, so keep the original command until it succeeds.
   if (currentActorId() !== frozen.owner) {
     throw pendingError('AUTH_IDENTITY_CHANGED', '登录账号已变化，请切回原账号确认');
   }
+  verifyReceipt(receipt.data, frozen);
   const bill = await getBill(id);
   if (currentActorId() !== frozen.owner) {
     throw pendingError('AUTH_IDENTITY_CHANGED', '登录账号已变化，请切回原账号确认');
   }
-  wx.removeStorageSync(storageKey);
-  if (receipt.data && receipt.data.status === 'reversed') {
+  if (bill.id !== Number(id)) throw pendingError('UNVERIFIED_PAYMENT', '收款账单无法核对。');
+  clearIfCurrent();
+  if (receipt.data.status === 'reversed') {
     throw pendingError('PAYMENT_REVERSED', '原收款已冲正，没有重新收款。请核对最新余额。');
   }
-  return bill;
+  return { ...bill, paymentTime: receipt.data.paidAt };
 }
 
 function readSearchHistory(key) {
@@ -581,6 +619,7 @@ module.exports = {
   deleteBills,
   prepareMarkPaid,
   preparePayment,
+  hasPendingPayment,
   markPaid,
   getSearchHistory,
   saveSearchKeyword,

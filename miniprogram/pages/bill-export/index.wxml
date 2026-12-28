@@ -1,45 +1,81 @@
 <view class="page bill-export-page">
-  <app-nav title="对账单预览" nav-style="{{systemLayout.navStyle || ''}}" bind:back="back" />
+  <app-nav title="{{zoomed ? '查看明细' : '对账单预览'}}" nav-style="{{systemLayout.navStyle || ''}}" bind:back="back" />
 
   <view wx:if="{{state === 'rendering'}}" class="export-state">
     <view class="state-spinner"></view>
     <view class="export-state-title">正在生成对账单</view>
     <text>{{progressText}}</text>
   </view>
-
   <view wx:elif="{{state === 'failed'}}" class="export-state">
     <view class="export-state-title">对账单生成失败</view>
     <text>{{errorMessage}}</text>
-    <button class="ui-button secondary-button" bindtap="back">返回账单</button>
+    <button class="ui-button primary-button" bindtap="back">返回账单</button>
   </view>
 
-  <scroll-view wx:elif="{{state === 'ready'}}" class="preview-scroll" scroll-y enhanced>
-    <view class="preview-intro">
-      <view><text>按当前筛选生成 · {{totalCount}} 笔账单</text><text class="preview-note">生成期间账单变化会提示重试</text></view>
-      <text>待支付 {{outstandingLabel}}</text>
-    </view>
-    <button class="ui-button preview-zoom" bindtap="toggleZoom">{{zoomed ? '适合屏幕' : '放大查看'}}</button>
-    <view wx:for="{{imagePaths}}" wx:key="*this" class="preview-page">
-      <scroll-view class="preview-page-scroll {{zoomed ? 'zoomed' : ''}}" scroll-x="{{zoomed}}"><image src="{{item}}" mode="widthFix" /></scroll-view>
-      <text>第 {{index + 1}} / {{imagePaths.length}} 页</text>
+  <scroll-view wx:elif="{{zoomed}}" class="preview-scroll" scroll-y>
+    <view class="zoom-hint">左右滑动查看完整对账单</view>
+    <scroll-view class="zoom-scroll" scroll-x>
+      <image class="zoom-page" src="{{imagePaths[activePage]}}" mode="widthFix" aria-label="对账单第 {{activePage + 1}} 页" />
+    </scroll-view>
+    <view wx:if="{{imagePaths.length > 1}}" class="page-switch">
+      <button class="ui-button page-control" disabled="{{activePage === 0}}" data-delta="-1" bindtap="changePage">上一页</button>
+      <text>{{activePage + 1}} / {{imagePaths.length}}</text>
+      <button class="ui-button page-control" disabled="{{activePage + 1 >= imagePaths.length}}" data-delta="1" bindtap="changePage">下一页</button>
     </view>
   </scroll-view>
 
-  <view wx:if="{{state === 'ready' && shareFailed}}" class="share-failure-mask">
-    <view class="share-failure-card">
-      <view class="share-failure-title">分享失败</view>
-      <text>文件已生成，但未能打开微信分享。对账单仍保留在当前页面，可再次尝试。</text>
-      <button class="ui-button share-retry" bindtap="share">重新分享</button>
-      <button class="ui-button share-return" bindtap="dismissShareMessage">返回预览</button>
+  <scroll-view wx:elif="{{state === 'ready'}}" class="preview-scroll" scroll-y enhanced scroll-into-view="{{activePage ? 'sheet-' + activePage : ''}}">
+    <view class="preview-intro">
+      <view class="summary-head">
+        <text class="shipper-name">{{settlementUnit}}</text><text class="count">{{totalCount}} 笔</text>
+      </view>
+      <view class="balance-label">待支付</view>
+      <view class="summary-footer">
+        <text class="balance {{outstandingLabel.length > 12 ? 'long' : ''}}">{{outstandingLabel}}</text>
+        <text class="format">PDF　/　横向 A4</text>
+      </view>
     </view>
+    <view wx:for="{{imagePaths}}" wx:key="*this" class="preview-page" id="sheet-{{index}}">
+      <view class="page-meta">
+        <text>第 {{index + 1}} / {{imagePaths.length}} 页</text>
+        <button class="ui-button preview-zoom" data-index="{{index}}" bindtap="toggleZoom">放大查看</button>
+      </view>
+      <image class="paper" src="{{item}}" mode="widthFix" data-index="{{index}}" bindtap="toggleZoom" aria-label="放大查看对账单第 {{index + 1}} 页" />
+    </view>
+    <view wx:if="{{severalShippers}}" class="preview-note warning">含多位托运人的账单，请核对接收人。</view>
+    <view wx:else class="preview-note">请核对账单明细，再到微信选择接收人。</view>
+  </scroll-view>
+
+  <view wx:if="{{state === 'ready'}}" class="preview-bottom">
+    <button wx:if="{{zoomed}}" class="ui-button primary-button" bindtap="toggleZoom">适合屏幕</button>
+    <block wx:else>
+      <text wx:if="{{shareMessage && !shareFailed}}" class="share-message">{{shareMessage}}</text>
+      <view class="share-actions">
+        <button wx:if="{{shareOpened}}" class="ui-button return-button" disabled="{{sharing}}" bindtap="returnToLedger">回到账本</button>
+        <button class="ui-button primary-button" disabled="{{sharing}}" bindtap="reviewShare">{{sharing ? '正在打开分享…' : shareOpened ? '再次分享' : '确认并分享'}}</button>
+      </view>
+    </block>
   </view>
 
-  <view wx:if="{{state === 'ready'}}" class="preview-bottom" style="{{systemLayout.bottomSafeStyle}}">
-    <text wx:if="{{shareMessage}}" class="share-message">{{shareMessage}}</text>
-    <button class="ui-button share-button" disabled="{{sharing}}" bindtap="share">
-      {{sharing ? '正在打开分享' : '确认并分享'}}
-    </button>
-  </view>
+  <bottom-sheet visible="{{state === 'ready' && confirmShare}}" title="分享到微信" safe-style="{{systemLayout.bottomSafeStyle}}" bind:close="cancelShare">
+    <view class="share-file">
+      <image src="/assets/icons/download-blue.svg" mode="aspectFit" />
+      <view><view class="file-name">运输对账单.pdf</view><text>PDF 文件　·　{{imagePaths.length}} 页</text></view>
+    </view>
+    <view class="share-copy">下一步将在微信选择联系人。<view>请再次确认接收人和账单范围。</view></view>
+    <view class="share-actions">
+      <button class="ui-button return-button" bindtap="cancelShare">返回预览</button>
+      <button class="ui-button primary-button" disabled="{{sharing}}" bindtap="share">选择微信联系人</button>
+    </view>
+  </bottom-sheet>
+
+  <bottom-sheet visible="{{state === 'ready' && shareFailed}}" title="分享失败" safe-style="{{systemLayout.bottomSafeStyle}}" bind:close="dismissShareMessage">
+    <view class="share-copy">文件已生成，对账单仍保留在当前页面。请检查微信后重试。</view>
+    <view class="share-actions">
+      <button class="ui-button return-button" bindtap="dismissShareMessage">返回预览</button>
+      <button class="ui-button primary-button" bindtap="share">重新分享</button>
+    </view>
+  </bottom-sheet>
 
   <canvas id="bill-export-canvas" type="2d" class="render-canvas" />
 </view>

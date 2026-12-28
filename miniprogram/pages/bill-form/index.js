@@ -1,12 +1,8 @@
 const billService = require('../../services/bill-service');
 const { withSystemLayout, safeBack } = require('../../utils/system');
-
-function money(value) {
-  return `¥${Number(value || 0).toLocaleString('zh-CN', {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2
-  })}`;
-}
+const { money } = require('../../utils/format');
+const { today, dateLabel, amountLabel, comparison, saveAction } = require('./presentation');
+const suggestions = require('./suggestions');
 
 function formFromBill(bill) {
   return {
@@ -24,26 +20,6 @@ function formEquals(first, second) {
   return JSON.stringify(first || {}) === JSON.stringify(second || {});
 }
 
-function billSummary(bill) {
-  if (!bill) return '';
-  const route = [bill.from, bill.to].filter(Boolean).join(' → ');
-  return `${money(bill.amount)}${route ? ` · ${route}` : ''}`;
-}
-
-function draftSummary(latest, draft) {
-  if (!draft) return '';
-  const changes = [];
-  const current = formFromBill(latest || {});
-  const form = draft.form || {};
-  if (Number(form.amount || 0) !== Number(current.amount || 0)) changes.push(`金额 ${money(form.amount)}`);
-  if (String(form.shipper || '') !== String(current.shipper || '')) changes.push('已修改托运人');
-  if (String(form.vehicleCargo || '') !== String(current.vehicleCargo || '')) changes.push('已修改车型');
-  if (String(form.date || '') !== String(current.date || '')) changes.push('已修改日期');
-  if (String(form.from || '') !== String(current.from || '')
-      || String(form.to || '') !== String(current.to || '')) changes.push('已修改运输路线');
-  return changes.length > 0 ? `你的草稿：${changes.join(' · ')}` : '你的草稿与最新账单一致';
-}
-
 function billEtag(bill) {
   if (!bill) return '';
   if (bill._etag) return String(bill._etag);
@@ -51,19 +27,22 @@ function billEtag(bill) {
 }
 
 Page(withSystemLayout({
+  ...suggestions(billService),
   data: {
     mode: 'create',
     id: '',
-    title: '新增账单',
-    billCode: 'NEW BILL',
-    billCodeDisplay: '单号将在保存后自动生成',
-    saveText: '保存账单',
-    ready: true,
+    title: '手动记账',
+    amountDisplay: '',
+    paidLabel: '',
+    dateLabel: '',
+    nextField: '',
+    billCodeDisplay: '保存后自动生成订单号',
+    saveText: '填写运费',
+    ready: false,
     loading: false,
     loadFailed: false,
     submitting: false,
     amountFocused: false,
-    saveDisabledClass: 'incomplete',
     suggestionOpen: false,
     suggestionMode: '',
     suggestionTitle: '',
@@ -71,20 +50,20 @@ Page(withSystemLayout({
     suggestionCaption: '',
     suggestionQuery: '',
     suggestionItems: [],
+    suggestionLoading: false,
+    suggestionError: '',
+    resolving: false,
     errorSummary: '',
     pendingSave: false,
     saveConflict: false,
     recoveredCreate: false,
     conflictLatestBill: null,
-    conflictLatestText: '',
+    conflictRows: [],
     conflictDraftText: '',
     conflictLatestLoading: false,
-    conflictPrimaryText: '查看最新账单',
     draftRestored: false,
     leaveConfirmOpen: false,
     errors: {},
-    unpaidClass: 'active unpaid',
-    paidClass: '',
     form: {
       amount: '',
       shipper: '',
@@ -101,30 +80,28 @@ Page(withSystemLayout({
     this.formLoadSeq = loadSeq;
     this.originalBill = null;
     this.pendingCommand = null;
-    this.conflictDraft = null;
     const mode = options.mode === 'edit' && options.id ? 'edit' : 'create';
     this.copyId = mode === 'create' && /^[1-9][0-9]*$/.test(options.copyId) ? options.copyId : '';
     this.setData({
       mode,
       id: options.id || '',
-      ready: mode === 'create' && !this.copyId,
-      loading: false,
+      ready: false,
+      loading: true,
+      errors: {},
       loadFailed: false,
       errorSummary: '',
       pendingSave: false,
       saveConflict: false,
       recoveredCreate: false,
       conflictLatestBill: null,
-      conflictLatestText: '',
+      conflictRows: [],
       conflictDraftText: '',
       conflictLatestLoading: false,
-      conflictPrimaryText: '查看最新账单',
       draftRestored: false,
       leaveConfirmOpen: false,
-      title: mode === 'edit' ? '编辑账单' : '新增账单',
-      saveText: mode === 'edit' ? '保存更改' : '保存账单',
-      saveDisabledClass: mode === 'edit' ? '' : 'incomplete',
-      billCodeDisplay: mode === 'edit' ? '' : '单号将在保存后自动生成'
+      title: mode === 'edit' ? '编辑账单' : '手动记账',
+      saveText: mode === 'edit' ? '保存修改' : '保存账单',
+      billCodeDisplay: mode === 'edit' ? '' : '保存后自动生成订单号'
     });
     try {
       this.pendingCommand = await billService.getPendingBillSave();
@@ -132,19 +109,18 @@ Page(withSystemLayout({
       const actor = billService.currentActorId();
       if (!actor || (this.openedActor && this.openedActor !== actor)
           || (this.pendingCommand && this.pendingCommand.owner !== actor)) {
-        this.setData({ ready: false, loadFailed: true, errorSummary: '登录账号已变化，请重新打开页面' });
+        this.setData({ ready: false, loading: false, loadFailed: true, errorSummary: '登录账号已变化，请重新打开页面' });
         return;
       }
       this.openedActor = actor;
       this.setData({ pendingSave: Boolean(this.pendingCommand) });
     } catch (error) {
       if (loadSeq !== this.formLoadSeq) return;
-      this.setData({ ready: false, loadFailed: true, errorSummary: '无法确认上次保存结果，请检查登录状态后重试' });
+      this.setData({ ready: false, loading: false, loadFailed: true, errorSummary: '无法确认上次保存结果，请检查登录状态后重试' });
       return;
     }
     if (this.copyId && this.pendingCommand) {
       this.copyId = '';
-      this.setData({ ready: true });
     }
     if (mode === 'edit' || this.copyId) {
       this.setData({ ready: false, loading: true, loadFailed: false });
@@ -158,7 +134,7 @@ Page(withSystemLayout({
         if (!bill || !bill.id) {
           wx.showToast({ title: '账单不存在或已删除', icon: 'none' });
           this.setData({ loading: false, loadFailed: true });
-          setTimeout(() => safeBack(), 500);
+          this.returnTimer = setTimeout(() => safeBack(), 500);
           return;
         }
         if (this.copyId) {
@@ -176,17 +152,15 @@ Page(withSystemLayout({
         this.setData({ ready: false, loading: false, loadFailed: true });
       }
     } else {
-      this.initialForm = JSON.stringify(this.data.form);
+      const form = { ...this.data.form, date: this.data.form.date || today() };
+      this.initialForm = JSON.stringify(form);
+      this.setData({ form, ready: true, loading: false });
     }
+    if (mode === 'create' && this.data.ready) this.refreshSaveAppearance();
   },
 
   async retryLoad() {
     return this.onLoad({ mode: this.data.mode, id: this.data.id, copyId: this.copyId });
-  },
-
-  copyTrip() {
-    if (!this.data.ready || this.data.submitting || this.pendingCommand || !this.hasOriginalActor()) return;
-    wx.navigateTo({ url: '/pages/bill-form/index?mode=create&copyId=' + this.data.id });
   },
 
   async applyLoadedBill(bill, options = {}) {
@@ -200,32 +174,26 @@ Page(withSystemLayout({
         // A draft is a convenience; a storage failure must not block the bill.
       }
     }
-    if (loadSeq !== this.formLoadSeq || this.openedActor !== billService.currentActorId()) return;
+    if (loadSeq !== this.formLoadSeq || !this.hasOriginalActor()) return;
     const restoreDraft = draft && !formEquals(draft.form, form);
     if (draft && !restoreDraft) {
       try { await billService.clearBillDraft(bill.id); } catch (error) { /* A stale draft can be cleared later. */ }
-      if (loadSeq !== this.formLoadSeq || this.openedActor !== billService.currentActorId()) return;
+      if (loadSeq !== this.formLoadSeq || !this.hasOriginalActor()) return;
     }
     const versionChanged = restoreDraft && (!draft.base || !draft.base.etag
       || draft.base.etag !== billEtag(bill));
     this.originalBill = bill;
     this.initialForm = JSON.stringify(form);
-    this.conflictDraft = restoreDraft ? draft : null;
     this.setData({
       ready: true,
       loading: false,
       loadFailed: false,
-      billCode: bill.code,
-      billCodeDisplay: `# ${bill.code}`,
+      paidLabel: bill.paidAmount > 0 ? money(bill.paidAmount) : '',
+      billCodeDisplay: bill.code || '',
       form: restoreDraft ? { ...form, ...draft.form } : form,
-      unpaidClass: bill.status === 'unpaid' ? 'active unpaid' : '',
-      paidClass: bill.status === 'paid' ? 'active paid' : '',
       draftRestored: Boolean(restoreDraft),
       saveConflict: Boolean(versionChanged),
-      conflictLatestBill: versionChanged ? bill : null,
-      conflictLatestText: versionChanged ? billSummary(bill) : '',
-      conflictDraftText: versionChanged ? draftSummary(bill, draft) : '',
-      conflictPrimaryText: versionChanged ? '重新加载最新账单（放弃草稿）' : '查看最新账单',
+      ...(versionChanged ? comparison(bill, draft) : { conflictLatestBill: null, conflictRows: [], conflictDraftText: '' }),
       errorSummary: versionChanged
         ? '已恢复本地草稿，但账单已在其他设备更新，请核对后选择操作'
         : restoreDraft ? '已恢复这笔账单的本地草稿，请核对后保存' : ''
@@ -246,10 +214,9 @@ Page(withSystemLayout({
     if (this.data.mode !== 'edit' || !this.originalBill || !this.data.id) return;
     if (!this.hasOriginalActor()) return;
     if (typeof billService.saveBillDraft !== 'function') return;
-    const draft = await billService.saveBillDraft(
+    await billService.saveBillDraft(
       this.data.id, this.data.form, this.originalBill
     );
-    this.conflictDraft = draft;
   },
 
   async clearDraft() {
@@ -258,12 +225,12 @@ Page(withSystemLayout({
     if (this.draftWrite) {
       try { await this.draftWrite; } catch (error) { /* Clear the draft below. */ }
     }
+    if (billService.currentActorId() !== this.openedActor) return;
     try {
       await billService.clearBillDraft(this.data.id);
     } catch (error) {
       // The server save remains authoritative when local cleanup is unavailable.
     }
-    this.conflictDraft = null;
   },
 
   async ensureCurrentVersion() {
@@ -275,14 +242,11 @@ Page(withSystemLayout({
       this.setData({ errorSummary: '无法确认本地草稿版本，请稍后重试' });
       return false;
     }
+    if (this.unloaded || !this.hasOriginalActor()) return false;
     if (!draft || (draft.base && draft.base.etag === billEtag(this.originalBill))) return true;
-    this.conflictDraft = draft;
     this.setData({
       saveConflict: true,
-      conflictLatestBill: this.originalBill,
-      conflictLatestText: billSummary(this.originalBill),
-      conflictDraftText: draftSummary(this.originalBill, draft),
-      conflictPrimaryText: '重新加载最新账单（放弃草稿）',
+      ...comparison(this.originalBill, draft),
       errorSummary: '本地草稿基于旧版账单，请先核对最新内容'
     });
     return false;
@@ -292,9 +256,10 @@ Page(withSystemLayout({
     if (this.data.submitting || !this.pendingCommand) return;
     if (!this.hasOriginalActor()) return;
     const recovered = this.pendingCommand;
-    this.setData({ submitting: true, saveText: '正在确认…', saveDisabledClass: 'disabled' });
+    this.setData({ submitting: true, saveText: '正在确认…' });
     try {
       const saved = await billService.submitBillSave(recovered);
+      if (this.unloaded || !this.hasOriginalActor()) return;
       const sameBill = this.data.mode === 'edit' && Number(this.data.id) === Number(saved.id);
       const recoveredCreate = recovered.type === 'create' && this.data.mode === 'create';
       this.pendingCommand = null;
@@ -302,7 +267,6 @@ Page(withSystemLayout({
         pendingSave: false,
         saveConflict: sameBill,
         recoveredCreate,
-        saveDisabledClass: sameBill || recoveredCreate ? 'incomplete' : this.data.saveDisabledClass,
         errorSummary: sameBill
           ? '上次修改已保存。请重新加载并核对当前填写内容。'
           : recoveredCreate
@@ -311,6 +275,7 @@ Page(withSystemLayout({
       });
       wx.showToast({ title: '上次保存已确认', icon: 'success' });
     } catch (error) {
+      if (this.unloaded || !this.hasOriginalActor()) return;
       let pendingLookupFailed = false;
       try {
         this.pendingCommand = this.openedActor === billService.currentActorId()
@@ -339,8 +304,10 @@ Page(withSystemLayout({
       });
       wx.showToast({ title: '确认失败，请重试', icon: 'none' });
     } finally {
-      this.setData({ submitting: false, saveText: this.data.mode === 'edit' ? '保存更改' : '保存账单' });
-      this.refreshSaveAppearance();
+      if (!this.unloaded) {
+        this.setData({ submitting: false });
+        this.refreshSaveAppearance();
+      }
     }
   },
 
@@ -353,10 +320,10 @@ Page(withSystemLayout({
       success: (result) => {
         if (!result.confirm) return;
         const form = {
-          amount: '', shipper: '', vehicleCargo: '', date: '', from: '', to: '', status: 'unpaid'
+          amount: '', shipper: '', vehicleCargo: '', date: today(), from: '', to: '', status: 'unpaid'
         };
-        this.setData({ form, recoveredCreate: false, errorSummary: '',
-          saveDisabledClass: 'incomplete', errors: {} });
+        this.setData({ form, recoveredCreate: false, errorSummary: '', errors: {} });
+        this.refreshSaveAppearance();
         this.initialForm = JSON.stringify(form);
       }
     });
@@ -368,18 +335,15 @@ Page(withSystemLayout({
     this.setData({ conflictLatestLoading: true });
     try {
       const latest = await billService.getBill(this.data.id);
+      if (this.unloaded) return;
       if (!latest || Number(latest.id) !== Number(this.data.id)) throw new Error('missing latest bill');
-      const draft = this.conflictDraft || {
-        form: this.data.form,
-        base: { etag: this.originalBill && billEtag(this.originalBill) }
-      };
-      this.conflictDraft = draft;
+      if (!this.hasOriginalActor()) {
+        this.setData({ conflictLatestLoading: false });
+        return;
+      }
       this.setData({
-        conflictLatestBill: latest,
-        conflictLatestText: billSummary(latest),
-        conflictDraftText: draftSummary(latest, draft),
-        conflictLatestLoading: false,
-        conflictPrimaryText: '重新加载最新账单（放弃草稿）'
+        ...comparison(latest, { form: this.data.form }),
+        conflictLatestLoading: false
       });
     } catch (error) {
       this.setData({ conflictLatestLoading: false });
@@ -388,37 +352,33 @@ Page(withSystemLayout({
   },
 
   async reloadLatestBill() {
-    if (this.data.submitting || !this.data.id) return;
-    this.setData({ saveConflict: false, conflictLatestBill: null, errorSummary: '', draftRestored: false });
+    if (this.data.submitting || !this.data.id || !this.data.conflictLatestBill || !this.hasOriginalActor()) return;
+    this.setData({ submitting: true });
     await this.clearDraft();
-    await this.retryLoad();
-  },
-
-  conflictPrimaryAction() {
-    if (this.data.conflictLatestBill) {
-      this.reloadLatestBill();
-      return;
-    }
-    this.loadConflictLatest();
+    if (this.unloaded) return;
+    if (this.hasOriginalActor()) await this.retryLoad();
+    this.setData({ submitting: false });
   },
 
   async keepDraftAndReturn() {
-    if (this.data.submitting) return;
+    if (this.data.submitting || !this.hasOriginalActor()) return;
+    this.setData({ submitting: true });
     this.queueDraftSave();
     try {
       await this.draftWrite;
-      safeBack();
+      if (!this.unloaded && this.hasOriginalActor()) safeBack();
     } catch (error) {
-      this.setData({ errorSummary: '草稿保存失败，请重试' });
+      this.setData({ submitting: false, errorSummary: '草稿保存失败，请重试' });
     }
   },
 
-  reloadAfterConflict() {
-    this.loadConflictLatest();
+  canEdit() {
+    return this.data.ready && !this.data.submitting && !this.data.pendingSave
+      && !this.data.recoveredCreate && !this.data.saveConflict;
   },
 
   setField(event) {
-    if (this.data.submitting) return;
+    if (!this.canEdit()) return;
     const field = event.currentTarget.dataset.field;
     const value = event.detail.value;
     this.setData({
@@ -432,7 +392,7 @@ Page(withSystemLayout({
   },
 
   focusAmount() {
-    if (this.data.submitting) return;
+    if (!this.canEdit()) return;
     this.setData({ amountFocused: true });
   },
 
@@ -444,175 +404,8 @@ Page(withSystemLayout({
     this.setData({ amountFocused: false });
   },
 
-  openSuggestionSheet(event) {
-    if (this.data.submitting) return;
-    const mode = event.currentTarget.dataset.mode;
-    const isShipper = mode === 'shipper';
-    const suggestionQuery = this.data.form[mode] || '';
-    this.setData({
-      suggestionOpen: true,
-      suggestionMode: mode,
-      suggestionTitle: isShipper ? '选择托运人' : mode === 'from' ? '选择出发地' : '选择目的地',
-      suggestionPlaceholder: isShipper ? '搜索托运人' : '搜索城市',
-      suggestionCaption: isShipper ? '最近使用' : '已有账单中的路线建议',
-      suggestionQuery
-    }, () => this.refreshSuggestionItems());
-  },
-
-  closeSuggestionSheet() {
-    this.suggestionRequestId = (this.suggestionRequestId || 0) + 1;
-    this.setData({ suggestionOpen: false, suggestionItems: [] });
-  },
-
-  stopPropagation() {},
-
-  setSuggestionQuery(event) {
-    this.setData({ suggestionQuery: event.detail.value }, () => this.refreshSuggestionItems());
-  },
-
-  onSuggestionConfirm() {
-    if (!this.data.suggestionQuery.trim()) return;
-    this.applySuggestionInput();
-  },
-
-  chooseSuggestionInput() {
-    if (!this.data.suggestionQuery.trim()) return;
-    this.applySuggestionInput();
-  },
-
-  applySuggestionInput() {
-    if (this.data.submitting) return;
-    if (this.data.suggestionMode === 'shipper') {
-      this.useCustomShipper();
-    } else {
-      this.useCustomLocation();
-    }
-  },
-
-  async refreshSuggestionItems() {
-    const mode = this.data.suggestionMode;
-    const value = this.data.suggestionQuery.trim();
-    if (mode === 'shipper') {
-      const requestId = (this.suggestionRequestId || 0) + 1;
-      this.suggestionRequestId = requestId;
-      try {
-        const suggestions = await billService.suggestShippers(value);
-        if (requestId !== this.suggestionRequestId) return;
-        this.setData({ suggestionItems: suggestions });
-      } catch (error) {
-        if (requestId === this.suggestionRequestId) this.setData({ suggestionItems: [] });
-      }
-      return;
-    }
-    const requestId = (this.suggestionRequestId || 0) + 1;
-    this.suggestionRequestId = requestId;
-    if (!value) {
-      this.setData({ suggestionItems: [] }, () => this.refreshSaveAppearance());
-      return;
-    }
-    try {
-      const suggestions = await billService.suggestBillKeywords(value);
-      if (requestId !== this.suggestionRequestId) return;
-      const fieldIndex = mode === 'from' ? 0 : 1;
-      const items = suggestions
-        .filter((item) => item.type === '路线')
-        .map((item) => {
-          const route = String(item.text || '').split(' → ');
-          const selectedValue = route[fieldIndex];
-          if (!selectedValue) return null;
-          return {
-            id: `${mode}-${item.text}`,
-            value: selectedValue,
-            label: selectedValue,
-            meta: item.text
-          };
-        })
-        .filter(Boolean);
-      this.setData({ suggestionItems: items }, () => this.refreshSaveAppearance());
-    } catch (error) {
-      if (requestId === this.suggestionRequestId) {
-        this.setData({ suggestionItems: [] }, () => this.refreshSaveAppearance());
-      }
-    }
-  },
-
-  chooseFormSuggestion(event) {
-    if (this.data.submitting) return;
-    const field = this.data.suggestionMode;
-    this.setData({
-      [`form.${field}`]: event.currentTarget.dataset.value,
-      [`errors.${field}`]: '',
-      errorSummary: '',
-      suggestionOpen: false,
-      suggestionItems: []
-    }, () => {
-      this.refreshSaveAppearance();
-      this.queueDraftSave();
-    });
-  },
-
-  async useCustomShipper() {
-    if (this.data.submitting) return;
-    const input = this.data.suggestionQuery.trim();
-    if (!input) return;
-    try {
-      const result = await billService.resolveShipperName(input);
-      if (this.data.submitting) return;
-      this.setData({
-        'form.shipper': result.value,
-        'errors.shipper': '',
-        errorSummary: '',
-        suggestionOpen: false,
-        suggestionItems: []
-      }, () => {
-        this.refreshSaveAppearance();
-        this.queueDraftSave();
-      });
-      if (result.exists && result.value !== input) {
-        wx.showToast({ title: '已选择现有托运人', icon: 'none' });
-      }
-    } catch (error) {
-      wx.showToast({ title: '托运人校验失败', icon: 'none' });
-    }
-  },
-
-  useCustomLocation() {
-    if (this.data.submitting) return;
-    const field = this.data.suggestionMode;
-    const value = this.data.suggestionQuery.trim().replace(/市$/, '');
-    if (!value || (field !== 'from' && field !== 'to')) return;
-    this.setData({
-      [`form.${field}`]: value,
-      [`errors.${field}`]: '',
-      errorSummary: '',
-      suggestionOpen: false,
-      suggestionItems: []
-    }, () => {
-      this.refreshSaveAppearance();
-      this.queueDraftSave();
-    });
-  },
-
-  setStatus(event) {
-    if (this.data.submitting) return;
-    const status = event.currentTarget.dataset.status;
-    if (status === 'paid') {
-      wx.showToast({ title: '请先保存账单，再登记收款', icon: 'none' });
-      return;
-    }
-    if (this.data.mode === 'edit' && status !== this.data.form.status) {
-      wx.showToast({ title: '请在首页使用收款操作', icon: 'none' });
-      return;
-    }
-    this.setData({
-      'form.status': status,
-      unpaidClass: status !== 'paid' ? 'active unpaid' : '',
-      paidClass: status === 'paid' ? 'active paid' : ''
-    }, () => this.queueDraftSave());
-  },
-
   setDate(event) {
-    if (this.data.submitting) return;
+    if (!this.canEdit()) return;
     this.setData({ 'form.date': event.detail.value, 'errors.date': '', errorSummary: '' }, () => {
       this.refreshSaveAppearance();
       this.queueDraftSave();
@@ -620,23 +413,40 @@ Page(withSystemLayout({
   },
 
   refreshSaveAppearance() {
-    if (this.data.submitting) return;
+    if (!this.data.ready) return;
     const form = this.data.form;
-    const complete = Boolean(
-      Number(form.amount) > 0
-      && String(form.shipper || '').trim()
-      && /^\d{4}-\d{2}-\d{2}$/.test(String(form.date || ''))
-      && String(form.from || '').trim()
-      && String(form.to || '').trim()
-    );
-    this.setData({ saveDisabledClass: complete && !this.data.pendingSave
-      && !this.data.saveConflict && !this.data.recoveredCreate
-      && this.openedActor === billService.currentActorId() ? '' : 'incomplete' });
+    const action = saveAction(form, this.data.mode === 'edit', this.data.errors);
+    this.setData({
+      saveText: action.label,
+      nextField: action.field,
+      amountDisplay: amountLabel(form.amount),
+      dateLabel: dateLabel(form.date)
+    });
+  },
+
+  primaryAction() {
+    if (this.data.submitting || !this.hasOriginalActor()) return;
+    if (this.data.pendingSave) return this.recoverPendingSave();
+    if (this.data.recoveredCreate) return safeBack();
+    if (this.data.nextField === 'amount') return this.focusAmount();
+    if (this.data.nextField && this.data.nextField !== 'date') return this.showSuggestions(this.data.nextField);
+    return this.save();
+  },
+
+  onShow() {
+    if (this.openedActor) this.hasOriginalActor();
   },
 
   hasOriginalActor() {
     if (this.openedActor && this.openedActor === billService.currentActorId()) return true;
-    this.setData({ errorSummary: '登录账号已变化，请重新打开页面', saveDisabledClass: 'incomplete' });
+    this.cancelSuggestionRequest();
+    this.setData({
+      ready: false, loading: false, loadFailed: true, submitting: false,
+      pendingSave: false, recoveredCreate: false, leaveConfirmOpen: false,
+      saveConflict: false, conflictLatestBill: null, conflictRows: [], conflictDraftText: '',
+      suggestionOpen: false, suggestionItems: [], resolving: false,
+      errorSummary: '登录账号已变化，请重新打开页面'
+    });
     return false;
   },
 
@@ -645,19 +455,22 @@ Page(withSystemLayout({
     const amount = Number(form.amount);
     if (!Number.isFinite(amount) || amount <= 0) errors.amount = '请输入有效账单金额';
     else if (amount > 99999999.99) errors.amount = '金额超出支持范围';
+    else if (!/^\d+(?:\.\d{0,2})?$/.test(form.amount)) errors.amount = '运费最多保留两位小数';
+    else if (this.originalBill && amount < Number(this.originalBill.paidAmount)) {
+      errors.amount = '运费不能低于已收金额 ' + money(this.originalBill.paidAmount);
+    }
     if (!form.shipper) errors.shipper = '托运人不能为空';
     if (!/^\d{4}-\d{2}-\d{2}$/.test(form.date)) errors.date = '请选择有效运输日期';
     if (!form.from) errors.from = '请选择始发地';
     if (!form.to) errors.to = '请选择目的地';
     if (form.from && form.to && form.from === form.to) {
-      errors.from = '始发地与目的地不能相同';
-      errors.to = '始发地与目的地不能相同';
+      errors.to = '目的地不能和始发地相同，请重新选择。';
     }
     return errors;
   },
 
   async save() {
-    if (this.data.submitting || this.saveStarting) return;
+    if (!this.data.ready || this.data.submitting || this.saveStarting) return;
     this.saveStarting = true;
     try {
       await this.saveOnce();
@@ -680,7 +493,7 @@ Page(withSystemLayout({
       this.setData({ errorSummary: '上次新增已保存，请明确开始另一笔账单' });
       return;
     }
-    if (!await this.ensureCurrentVersion()) return;
+    if (!await this.ensureCurrentVersion() || this.unloaded || !this.hasOriginalActor()) return;
     const form = {
       ...this.data.form,
       shipper: String(this.data.form.shipper || '').trim(),
@@ -690,7 +503,7 @@ Page(withSystemLayout({
     };
     const errors = this.validateForm(form);
     if (Object.keys(errors).length > 0) {
-      this.setData({ errors, errorSummary: '请填写账单金额、托运人和运输路线' });
+      this.setData({ errors, errorSummary: Object.values(errors)[0] }, () => this.refreshSaveAppearance());
       return;
     }
     const amount = Number(form.amount);
@@ -703,16 +516,13 @@ Page(withSystemLayout({
       this.setData({ errorSummary: error.message || '请重新加载账单后重试' });
       return;
     }
-    this.setData({ submitting: true, saveText: '正在保存…', saveDisabledClass: 'disabled' });
+    this.setData({ submitting: true, amountFocused: false, saveText: '正在保存…' });
+    let saved;
     try {
-      const saved = await billService.submitBillSave(command);
+      saved = await billService.submitBillSave(command);
       if (!saved) throw new Error('save failed');
-      this.originalBill = saved;
-      this.initialForm = JSON.stringify(form);
-      await this.clearDraft();
-      wx.showToast({ title: '已保存', icon: 'success' });
-      setTimeout(() => safeBack(), 350);
     } catch (error) {
+      if (this.unloaded || !this.hasOriginalActor()) return;
       let pendingLookupFailed = false;
       try {
         this.pendingCommand = this.openedActor === billService.currentActorId()
@@ -737,21 +547,30 @@ Page(withSystemLayout({
         pendingSave: Boolean(this.pendingCommand),
         saveConflict: conflict && this.data.mode === 'edit' && !pendingLookupFailed,
         conflictLatestBill: null,
-        conflictLatestText: '',
+        conflictRows: [],
         conflictDraftText: '',
-        conflictPrimaryText: '查看最新账单',
         errorSummary: message,
-        saveText: this.data.mode === 'edit' ? '保存更改' : '保存账单',
-        saveDisabledClass: conflict ? 'incomplete' : ''
+        saveText: this.data.mode === 'edit' ? '保存修改' : '保存账单'
       });
-      if (conflict && this.data.mode === 'edit' && !pendingLookupFailed) this.persistDraft().catch(() => {});
+      if (this.data.saveConflict) this.queueDraftSave();
       wx.showToast({ title: conflict ? '账单已变化' : '保存失败，请重试', icon: 'none' });
+      return;
     }
+    this.originalBill = saved;
+    this.initialForm = JSON.stringify(form);
+    await this.clearDraft();
+    if (this.unloaded || !this.hasOriginalActor()) return;
+    const channel = this.data.mode === 'create' && this.getOpenerEventChannel && this.getOpenerEventChannel();
+    if (channel && typeof channel.emit === 'function') channel.emit('saved', { code: saved.code });
+    wx.showToast({ title: '已保存', icon: 'success' });
+    this.returnTimer = setTimeout(() => safeBack(), 350);
   },
 
   onUnload() {
+    this.unloaded = true;
+    clearTimeout(this.returnTimer);
     this.formLoadSeq = (this.formLoadSeq || 0) + 1;
-    this.suggestionRequestId = (this.suggestionRequestId || 0) + 1;
+    this.cancelSuggestionRequest();
   },
 
   stayEditing() {
@@ -766,6 +585,9 @@ Page(withSystemLayout({
 
   back() {
     if (this.data.submitting) return;
+    if (this.data.suggestionOpen) return this.closeSuggestionSheet();
+    if (this.data.saveConflict && !this.data.pendingSave) return this.keepDraftAndReturn();
+    if (!this.data.ready || this.data.recoveredCreate || this.data.pendingSave) return safeBack();
     const changed = this.initialForm && JSON.stringify(this.data.form) !== this.initialForm;
     if (!changed) {
       safeBack();

@@ -5,7 +5,7 @@ const servicePath = require.resolve('../services/bill-export-service');
 const rendererPath = require.resolve('../utils/bill-export-renderer');
 const billServicePath = require.resolve('../services/bill-service');
 const pagePath = require.resolve('../pages/bill-export/index');
-const homePath = require.resolve('../pages/home/index');
+const ledgerPath = require.resolve('../pages/ledger/index');
 const systemPath = require.resolve('../utils/system');
 
 function replaceModule(path, exports) {
@@ -89,10 +89,40 @@ test('selected export fetches fresh bills in selection order and cleans its file
     assert.deepEqual(seen, [7, 2]);
     assert.equal(result.totalCount, 2);
     assert.equal(result.summary.totalAmount, 90);
+    assert.equal(result.settlementUnit, '甲');
+    assert.equal(result.shipperCount, 1);
+    assert.match(Buffer.from(context.files.get(result.pdfPath)).toString('latin1'), /\/MediaBox \[0 0 842 595\]/);
     assert.ok(context.files.has(result.pdfPath));
     await context.service.cleanup(result, id);
     assert.equal(context.files.size, 0);
     assert.equal(context.storage.size, 1);
+  } finally {
+    context.restore();
+  }
+});
+
+test('a renamed shipper invalidates a statement prepared for one chosen recipient', async () => {
+  const context = fixture({ getBill: async id => ({ id, shipper: '新运二部' }) });
+  try {
+    const id = context.service.createSession({ mode: 'selected', ids: [1], expectedShipper: '新运' });
+    await assert.rejects(context.service.generate(id, {}), /托运人已变化/);
+    assert.equal(context.files.size, 0);
+  } finally {
+    context.restore();
+  }
+});
+
+test('a multi-shipper statement identifies the audience and sums in cents', async () => {
+  const context = fixture({
+    getBill: async id => ({ id, shipper: id === 1 ? '甲' : '乙', amount: id / 10, paidAmount: 0.1 })
+  });
+  try {
+    const id = context.service.createSession({ mode: 'selected', ids: [1, 2, 3] });
+    const result = await context.service.generate(id, {});
+    assert.equal(result.settlementUnit, '2 位托运人');
+    assert.equal(result.shipperCount, 2);
+    assert.deepEqual(result.summary, { totalAmount: 0.6, paidAmount: 0.3, outstandingAmount: 0.3 });
+    await context.service.cleanup(result, id);
   } finally {
     context.restore();
   }
@@ -269,6 +299,38 @@ test('renderer failure and partial PDF write clean created files', async () => {
   }
 });
 
+test('landscape pages show every balance and page number without moving rows into the footer', async () => {
+  const previousWx = global.wx;
+  const pages = [];
+  let labels = [];
+  global.wx = { canvasToTempFilePath: ({ success }) => {
+    pages.push(labels);
+    labels = [];
+    success({ tempFilePath: '/tmp/page-' + pages.length + '.jpg' });
+  } };
+  const context = {
+    clearRect() {}, fillRect() {},
+    measureText: value => ({ width: value.length * 10 }),
+    fillText: (value, x, y) => labels.push({ value, x, y })
+  };
+  const canvas = { getContext: () => context };
+  const bills = Array.from({ length: 17 }, (_, i) => ({
+    code: 'TR-' + i, amount: 99999999.99, paidAmount: 100, from: '杭州', to: '上海'
+  }));
+  const renderer = require('../utils/bill-export-renderer');
+  try {
+    await renderer.renderPages(canvas, { bills, totalCount: 17, summary: {} }, () => {});
+    assert.equal(pages.length, 2);
+    for (const [index, page] of pages.entries()) {
+      assert.ok(page.some(cell => cell.value === (index + 1) + '   /   2'));
+      assert.ok(page.some(cell => cell.value === '待支付'));
+      const balances = page.filter(cell => cell.value === '99,999,899.99');
+      assert.equal(balances.length, index ? 10 : 7);
+      assert.ok(balances.every(cell => cell.y < 1064 && cell.x < renderer.PAGE_WIDTH));
+    }
+  } finally { global.wx = previousWx; }
+});
+
 test('renderer registers each image before a later page fails', async () => {
   const previousWx = global.wx;
   const created = [];
@@ -332,11 +394,27 @@ test('preview retains PDF across repeated shares and cleans after leaving', asyn
   try {
     page.onLoad({ sessionId: 'test' });
     await new Promise((resolve) => setImmediate(resolve));
+    page.reviewShare();
+    assert.equal(page.data.confirmShare, true);
+    page.cancelShare();
+    assert.equal(page.data.confirmShare, false);
+    assert.equal(shares.length, 0);
+    page.toggleZoom({ currentTarget: { dataset: { index: 0 } } });
+    assert.equal(page.data.zoomed, true);
+    page.back();
+    assert.equal(page.data.zoomed, false);
+    page.reviewShare();
     page.share();
+    assert.equal(page.data.confirmShare, false);
+    shares[0].fail({ errMsg: 'shareFileMessage:fail cancel' });
+    assert.match(page.data.shareMessage, /已取消/);
+    assert.equal(page.data.shareFailed, false);
     shares[0].complete();
     assert.equal(cleanup.length, 0);
     page.share();
     assert.equal(shares.length, 2);
+    shares[1].success();
+    assert.equal(page.data.shareOpened, true);
     page.onUnload();
     assert.equal(cleanup.length, 0);
     shares[1].complete();
@@ -534,15 +612,15 @@ test('failed export navigation removes its session', () => {
   };
   let page;
   global.Page = (value) => { page = value; };
-  delete require.cache[homePath];
-  require(homePath);
+  delete require.cache[ledgerPath];
+  require(ledgerPath);
   try {
     page.hasCurrentAccountData = () => true;
     page.openBillExport({ mode: 'selected', ids: [1] });
     assert.deepEqual(cleanup, ['session-1']);
     assert.equal(toasts.length, 1);
   } finally {
-    delete require.cache[homePath];
+    delete require.cache[ledgerPath];
     restores.reverse().forEach((restore) => restore());
     global.wx = previousWx;
     global.Page = previousPage;

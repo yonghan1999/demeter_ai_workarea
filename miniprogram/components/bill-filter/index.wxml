@@ -1,0 +1,16 @@
+<bottom-sheet visible="{{true}}" title="筛选账单" safe-style="{{safeStyle}}" bind:close="close">
+  <scroll-view scroll-y class="fields">
+    <label class="field" wx:if="{{filters.keyword}}">关键词<input value="{{draft.keyword}}" maxlength="120" placeholder="全部" data-field="keyword" bindinput="change" /></label>
+    <label class="field">订单号<input value="{{draft.code}}" maxlength="64" placeholder="全部" data-field="code" bindinput="change" /></label>
+    <label class="field">托运人<input value="{{draft.shipper}}" maxlength="120" placeholder="全部" data-field="shipper" bindinput="change" /></label>
+    <view class="heading">收款状态</view>
+    <status-segmented options="{{statuses}}" value="{{draft.status}}" bind:change="changeStatus" />
+    <view class="heading">运输日期</view>
+    <date-range-picker start-date="{{draft.startDate}}" end-date="{{draft.endDate}}" bind:change="change" />
+    <view wx:if="{{error}}" class="error">{{error}}</view>
+  </scroll-view>
+  <view class="actions">
+    <button class="ui-button reset" bindtap="reset">重置</button>
+    <button class="ui-button apply" bindtap="apply">查看筛选结果</button>
+  </view>
+</bottom-sheet>

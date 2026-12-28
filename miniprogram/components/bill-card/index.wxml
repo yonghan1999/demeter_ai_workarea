@@ -1,45 +1,22 @@
-<view
-  class="bill-card {{bill.status}} {{selectableClass}} {{selectedClass}} {{compactClass}}"
-  bindtap="onTap"
->
-  <view wx:if="{{selectable}}" class="check">
-    <text wx:if="{{selected}}">✓</text>
-  </view>
-
-  <view class="body">
-    <view class="top-row">
-      <view class="shipper">{{bill.shipper}}</view>
-      <view class="amount-block">
-        <view class="amount mono">{{amount}}</view>
-        <view class="amount-label">{{bill.amountLabel}}</view>
+<view class="wrap" bindtouchstart="start" bindtouchend="finish">
+  <button wx:if="{{swipe && shifted}}" class="ui-button remove" bindtap="remove">删除</button>
+  <view class="bill-card {{selectable ? 'selectable' : ''}} {{selected ? 'selected' : ''}} {{shifted ? 'shifted' : ''}}" bindtap="onTap" role="button">
+    <view wx:if="{{selectable}}" class="check"><image wx:if="{{selected}}" src="/assets/icons/check.svg" /></view>
+    <view class="body">
+      <view class="row top">
+        <text class="shipper trim">{{bill.shipper || '未填托运人'}}</text>
+        <text class="amount {{amount.length > 12 ? 'long' : ''}}">{{amount}}</text>
       </view>
-    </view>
-
-    <view class="status-row">
-      <view class="status-details">
-        <view class="status-pill {{bill.status}}">
-          <view class="status-dot"></view>
-          <text>{{bill.statusText}}</text>
+      <view class="row middle">
+        <view class="route trim">
+          <text wx:if="{{selectable}}">{{dateShort}} · </text>{{bill.from || '未填'}}<text class="arrow">→</text>{{bill.to || '未填'}}
         </view>
-        <text wx:if="{{bill.status === 'partially_paid'}}" class="partial-balance mono">已收 {{paidAmount}} · 待收 {{outstandingAmount}}</text>
+        <text class="status {{bill.status}}">{{bill.status === 'paid' ? '已结清' : bill.status === 'partially_paid' ? '部分收款' : '未收款'}}<text wx:if="{{!selectable && bill.status === 'partially_paid'}}">  ·  待收 {{outstandingAmount}}</text></text>
       </view>
-      <button class="ui-button payment-button" wx:if="{{showPayment && !selectable && bill.status !== 'paid' && bill.outstandingAmount > 0}}" catchtap="onPaymentTap">登记收款</button>
-    </view>
-
-    <view class="summary-row">
-      <view class="route">
-        <image class="route-pin" src="/assets/icons/pin.svg" mode="aspectFit" />
-        <text>{{bill.from}}</text>
-        <text class="arrow">→</text>
-        <text>{{bill.to}}</text>
-      </view>
-      <view class="trip-meta">
-        <text class="vehicle">{{vehicle}}</text>
-        <text class="meta-dot">·</text>
-        <text class="mono">{{dateShort}}</text>
+      <view wx:if="{{!selectable}}" class="row meta">
+        <text class="trim">{{dateShort}}{{vehicle ? '  ·  ' + vehicle : ''}}</text>
+        <button class="ui-button payment" wx:if="{{showPayment && bill.status !== 'paid' && bill.outstandingAmount > 0}}" catchtap="onPaymentTap">记收款</button>
       </view>
     </view>
-
-    <view class="code mono"># {{bill.code}}</view>
   </view>
 </view>

@@ -1,0 +1,9 @@
+{
+  "disableScroll": true,
+  "usingComponents": {
+    "app-nav": "/components/app-nav/index",
+    "bill-card": "/components/bill-card/index",
+    "bill-filter": "/components/bill-filter/index",
+    "bottom-sheet": "/components/bottom-sheet/index"
+  }
+}

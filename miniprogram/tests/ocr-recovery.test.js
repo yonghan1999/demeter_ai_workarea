@@ -89,7 +89,8 @@ function legacy(payment, billId = 83) {
     history: [bill],
     request: req => {
       if (req.url === '/bills/83') return { data: bill };
-      if (req.url === '/bills/83/payments') return { data: { status: 'reversed' } };
+      if (req.url === '/bills/83/payments') return { data: { ...req.data, billId: 83,
+        currency: 'CNY', paidAt: '2026-06-18T09:41:00Z', status: 'reversed' } };
     }
   });
   const owner = env.service.currentActorId();
@@ -97,21 +98,17 @@ function legacy(payment, billId = 83) {
     payload: { amount: 100, method: 'other', note: '小程序标记收款' } };
   const key = 'demeter:bill:pending-payment:v1:' + owner + ':83';
   env.storage.set(key, frozen);
-  const home = page('home');
-  home.loadedActor = owner;
-  home.data.bills = [bill];
-  home.loadData = async () => {};
-  return { ...env, key, frozen, home };
+  return { ...env, key, frozen, detail: page('bill-detail') };
 }
 
 test('old receipts opened from the ledger recognize an active or reversed payment even without a merge journal', async () => {
   for (const payment of ['active', 'reversed']) {
     const env = legacy(payment);
-    await env.home.openPayment(event(83));
-    assert.equal(env.home.data.paymentBill, null);
-    assert.match(env.home.data.paymentError, payment === 'active' ? /已登记/ : /已冲正/);
+    await env.detail.onLoad({ id: '83', pay: '1' });
+    assert.equal(env.detail.data.bill, null);
+    assert.match(env.detail.data.failure, payment === 'active' ? /已登记/ : /已冲正/);
     assert.ok(!env.storage.has(env.key));
-    await env.home.confirmPayment();
+    await env.detail.confirmPayment();
     assert.ok(env.requests.every(req => req.method !== 'POST'));
   }
   const other = legacy('reversed', 84);
@@ -119,19 +116,31 @@ test('old receipts opened from the ledger recognize an active or reversed paymen
   assert.deepEqual(other.storage.get(other.key), other.frozen);
 });
 
+test('a missing receipt after confirming a legacy collection replaces the old no-payment guidance', async () => {
+  const env = legacy();
+  await env.detail.onLoad({ id: '83', pay: '1' });
+  const request = env.api.request;
+  env.api.request = async option => option.method === 'POST' ? { data: {} } : request(option);
+  await env.detail.confirmPayment();
+  assert.equal(env.detail.data.legacyOcr, false);
+  assert.equal(env.detail.data.pending, true);
+  assert.match(env.detail.data.error, /收款回执无法核对/);
+  assert.deepEqual(env.storage.get(env.key), env.frozen);
+});
+
 test('an unresolved old collection requires explicit confirmation, and a reversal during replay is reported', async () => {
   const env = legacy();
   await assert.rejects(env.service.markPaid(83), { code: 'OCR_PAYMENT_REVIEW' });
-  await env.home.openPayment(event(83));
+  await env.detail.onLoad({ id: '83', pay: '1' });
   assert.ok(env.requests.every(req => req.method !== 'POST'));
-  assert.equal(env.home.data.legacyOcrPayment, true);
-  assert.equal(env.home.data.paymentPending, true);
-  await env.home.confirmPayment();
+  assert.equal(env.detail.data.legacyOcr, true);
+  assert.equal(env.detail.data.pending, true);
+  await env.detail.confirmPayment();
   const posted = env.requests.filter(req => req.method === 'POST');
   assert.equal(posted.length, 1);
   assert.equal(posted[0].header['Idempotency-Key'], env.frozen.idempotencyKey);
   assert.deepEqual(posted[0].data, env.frozen.payload);
-  assert.match(env.home.data.paymentError, /已冲正/);
+  assert.match(env.detail.data.failure, /已冲正/);
   assert.ok(!env.toasts.some(item => item.title === '收款已登记'));
   assert.ok(!env.storage.has(env.key));
 });
