@@ -17,13 +17,33 @@ docker exec demeter-rust-app-1 /demeter probe
 
 1. 在与目标架构相同的可信 GNU/Linux 构建机使用 LF 检出，在 `backend-rust/` 下完成测试，执行 `scripts/image.sh --bundle /绝对路径/image.tgz` 和 `sha256sum /绝对路径/image.tgz`。压缩包只含 Dockerfile、程序和动态库。服务器无需 Rust、Jenkins 或常驻 JVM。
 2. 确认数据库版本、卷和配置兼容，做好数据库和图片的配套备份。保留旧压缩包和镜像。通过受控渠道上传新包，核对完整 SHA-256 后替换 `release/image.tgz`。镜像标签使用摘要前 16 位，只用于区分版本。
-3. 在 `release/ops/` 执行以下命令。它只重建并替换应用，更新期间 API 会短时中断。重新验证探针和 HTTPS。若需要退回且新旧版本读写兼容，换回旧压缩包后重复这一步。
+3. 在 `release/ops/` 执行以下命令。它更新应用和已启用的管理代理，不重建数据库。更新期间 API 会短时中断。重新验证探针、HTTPS 和管理台。若需要退回且新旧版本读写兼容，换回旧压缩包后重复这一步。
 
 ```sh
 python3 -B -c 'import release as r; r.build(); r.up(live=True)'
 ```
 
 有数据库变更时先规划停写和恢复点，更新经过审查的迁移目录及脚本，使用独立迁移身份执行 Flyway migrate 和 validate。运行进程没有迁移权限。不能通过恢复旧库覆盖已产生的新写入。
+
+## 生产只读管理台
+
+本实例经负责人确认，允许从原公网 HTTPS 网关进入 [管理台](https://demeter.nullptr.work/admin)。登录后可查看所有现有及新增租户的业务数据和维护记录。应用固定使用 `read` 授权，代理仅允许查询以及登录、退出两种表单。禁止将此入口改为 `operate`。
+
+外层 NGINX 负责证书与强制 HTTPS，经 WireGuard 回源到原端口 39217。新增的单工作进程 NGINX 容器与 Rust 共享网络命名空间，接管容器内 3100。它将业务 API 转发到回环 3102，仅把指定网关地址、指定域名的 `/admin` 及子路径转发到回环 3103。未增加映射端口。代理故障会同时影响两个入口，发版时需一起检查。
+
+外层网关未发送 `X-Forwarded-Proto`，内层仅在已校验来源及域名后允许该头缺省或为 `https`。不得用客户端的转发头代替来源校验。表单要求匹配 HTTPS Origin，浏览器因 `no-referrer` 发送 `null` 时还必须标明 `Sec-Fetch-Site: same-origin`。Rust 另行验证 CSRF、会话和授权。改动网关时复核强制跳转、回源 IP、域名和日志脱敏，禁止记录口令、Cookie、请求体和查询参数。
+
+首次启用前确认 `compose.admin.yaml` 固定摘要的官方 NGINX 镜像已在本机，代理用户可读取 `admin-nginx.conf`，并使用 `nginx -t` 校验。仅在已获授权的目标主机、部署根目录及 `state/` 权限均为 0700 的条件下，在 `release/ops/` 执行。
+
+```sh
+python3 -B admin_console.py prepare
+python3 -B -c 'import release as r; r.up(live=True)'
+python3 -B admin_console.py verify
+```
+
+`prepare` 只需执行一次。它复用独立的 `rust_admin` 数据库角色，在服务器内创建权限为 0600 的 `state/admin-db.env` 和 `state/admin-login.env`。后者单独保存登录口令，仅管理员经受信通道取用等号后的值。它存在时正式发布自动叠加 `compose.admin.yaml`。不要在工单或聊天中传递文件内容。
+
+日常检查只运行 `verify`。它在服务器内部登录，验证 CSRF、只读页面和会话注销。另检查公网匿名 GET `/admin` 跳转到登录页、静态资源返回 200、HTTP 跳转 HTTPS，非网关直连即使携带转发头也应返回 403。停用时先停止并移除该项目的 `admin-proxy` 容器，再将两个管理配置移到同机私有备份目录，执行 `r.up(live=True)` 恢复原业务入口，复查 API 和管理端口关闭状态。
 
 ## 常驻资源与权限
 

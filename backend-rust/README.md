@@ -1,6 +1,6 @@
 # Demeter Rust 单体
 
-一个 Cargo 包，业务程序为 `demeter`。小型部署使用[单进程部署说明](ops/SINGLE.md)，由 Rust 在同一进程执行 API、OCR Worker 和维护任务，另一个容器运行 PostgreSQL。单独运行各角色的配置仍然可用。Java 用于协议对照，旧 MySQL 仅在一次性迁移中使用。
+一个 Cargo 包，业务程序为 `demeter`。小型部署使用[单进程部署说明](ops/SINGLE.md)，由 Rust 在同一进程执行 API、OCR Worker 和维护任务，另一个容器运行 PostgreSQL。可选的只读管理台也运行在该进程内，启用时增加一个 NGINX 容器分发原端口的请求。单独运行各角色的配置仍然可用。Java 用于协议对照，旧 MySQL 仅在一次性迁移中使用。
 
 ## 在本地跑通账务流程
 
@@ -198,6 +198,8 @@ export DEMETER_OCR_ROOT=/srv/demeter/images DEMETER_OCR_SHARED=true DEMETER_OCR_
 - 真机验收步骤见[小程序手写账单检查单](../miniprogram/tests/OCR.md)。
 
 ## 管理台、维护与本地演练
+
+下文的独立管理进程默认仅供内网使用。本项目生产实例经负责人确认，使用[原域名下的只读管理台](ops/SINGLE.md#生产只读管理台)。这项例外只适用于指定的 HTTPS 网关和只读权限，不适用于可操作管理台。
 
 在 `backend-rust/` 执行 `scripts/sandbox.sh demo`，在交互提示中输入新建的临时口令（至少 32 个可见 ASCII 字符，无空格，勿输入真实凭据）。脚本新建数据库与图片卷，分别启动 4 个同版本进程。API 在 3100，管理台在 http://127.0.0.1:3103/admin ，探针分别在 3101、3102、3104、3105。可运行开头的合成示例后在管理台复核。上传只访问本机替身，固定返回两条合成候选。按 Ctrl+C 回收沙箱。
 

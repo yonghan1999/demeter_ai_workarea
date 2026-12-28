@@ -87,8 +87,14 @@ def compose(*args, live=False):
     files = ["-f", str(OPS / "compose.yaml")]
     if live:
         files += ["-f", str(OPS / "compose.live.yaml")]
+        if admin_enabled():
+            files += ["-f", str(OPS / "compose.admin.yaml")]
     return run("docker", "compose", *files, *args,
                env={"RELEASE": fingerprint(RELEASE / "image.tgz")[:16]})
+
+
+def admin_enabled():
+    return (STATE / "admin-login.env").is_file()
 
 
 def container(service):
@@ -170,7 +176,10 @@ def build():
 
 def up(live=False):
     step("starting live API" if live else "starting isolated API")
-    compose("up", "-d", "--no-deps", "--wait", "--wait-timeout", "95", "app", live=live)
+    services = ["app"]
+    if live and admin_enabled():
+        services.append("admin-proxy")
+    compose("up", "-d", "--no-deps", "--wait", "--wait-timeout", "95", *services, live=live)
     run("docker", "exec", container("app"), "/demeter", "probe")
     step("ready and OCR probes passed")
 
