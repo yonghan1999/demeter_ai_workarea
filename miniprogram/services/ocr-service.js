@@ -1,6 +1,7 @@
 const storage = require('./ocr-storage');
 const review = require('../utils/ocr-review');
 const { checkOcrPhoto } = require('./ocr-quality');
+const voice = require('./ocr-voice');
 
 function state(status) {
   const s = String(status || '').toLowerCase();
@@ -236,6 +237,23 @@ module.exports = function ocrService(deps) {
     storage.saveRows(task, rows);
   }
 
+  async function assist(task, data) {
+    requireSameActor(task.owner);
+    const result = await api.request({
+      url: '/ocr/tasks/' + encodeURIComponent(task.id) + '/assist', method: 'POST', data
+    });
+    requireSameActor(task.owner);
+    return result.data;
+  }
+
+  function suggestOcrChanges(task, text) {
+    return assist(task, { kind: 'text', text });
+  }
+
+  function transcribeOcrVoice(task, audio) {
+    return assist(task, { kind: 'voice', audio });
+  }
+
   function addOcrRow(task) {
     requireSameActor(task.owner);
     if (task.bills.length >= 100) throw pendingError('OCR_LIMIT', '本页已达 100 笔，请从首页手动记账');
@@ -263,6 +281,7 @@ module.exports = function ocrService(deps) {
 
   return {
     listOcrTasks, markOcrTasksViewed, listUnreadOcrTasks, createOcrTask, getOcrRecognitionHint, checkOcrPhoto,
+    suggestOcrChanges, transcribeOcrVoice, startOcrVoice: voice.start,
     getOcrTask, retryOcrTask, mergeOcrTask, saveOcrRows, addOcrRow, originalOcrImage, ocrImageInfo, releaseOcrImage: api.releaseImage
   };
 };

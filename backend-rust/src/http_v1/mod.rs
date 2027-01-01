@@ -10,7 +10,7 @@ use crate::{
     chain::BusinessChainExecutor,
     error::{Error, Result},
     identity::{self, Actor, wechat::Exchange},
-    ocr::storage::Storage,
+    ocr::{provider::Qwen, storage::Storage},
 };
 use axum::{
     Extension, Json, Router,
@@ -35,6 +35,8 @@ struct App {
     pool: PgPool,
     storage: Storage,
     uploads: Arc<tokio::sync::Semaphore>,
+    assistant: Option<Arc<Qwen>>,
+    suggestions: Arc<tokio::sync::Semaphore>,
     exchange: Arc<Exchange>,
     limits: Arc<Limits>,
 }
@@ -42,11 +44,18 @@ struct App {
 #[derive(Clone)]
 struct Trace(String);
 
-pub fn router(pool: PgPool, exchange: Exchange, storage: Storage) -> Router {
+pub fn router(
+    pool: PgPool,
+    exchange: Exchange,
+    storage: Storage,
+    assistant: Option<Arc<Qwen>>,
+) -> Router {
     let state = App {
         pool,
         storage,
         uploads: Arc::new(tokio::sync::Semaphore::new(4)),
+        assistant,
+        suggestions: Arc::new(tokio::sync::Semaphore::new(2)),
         exchange: Arc::new(exchange),
         limits: Arc::default(),
     };
@@ -56,6 +65,7 @@ pub fn router(pool: PgPool, exchange: Exchange, storage: Storage) -> Router {
         .route("/api/v1/ocr/tasks/{id}/image", get(ocr::original))
         .route("/api/v1/ocr/tasks/{id}/retry", post(ocr::retry))
         .layer(axum::extract::DefaultBodyLimit::max(11 * 1024 * 1024))
+        .route("/api/v1/ocr/tasks/{id}/assist", post(ocr::assist))
         .route(LOGIN, post(login))
         .route(LOGOUT, post(logout))
         .route("/api/v1/users/me", get(profile))

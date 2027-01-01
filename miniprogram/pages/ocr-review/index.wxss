@@ -1,3 +1,4 @@
+@import "./batch.wxss";
 page, .review-page { background: #f3f6fa; color: #121d36; }
 .review-page { padding: 0 30rpx calc(175rpx + env(safe-area-inset-bottom)); font-size: 29rpx; }
 .review-header { margin: 0 -30rpx; position: sticky; top: 0; z-index: 40; background: #f3f6fa; }

@@ -32,6 +32,7 @@ pub enum Error {
     Timeout,
     UploadTimeout,
     OcrStorage,
+    OcrAssist(&'static str),
     Limited(u64),
     Internal,
 }

@@ -7,6 +7,8 @@ const { failureText, nextDelay, expired, needsReview } = require('../../utils/oc
 const entries = require('./entries');
 const editor = require('./editor');
 const source = require('./source');
+const batch = require('./batch');
+const { editable } = require('../../utils/ocr-batch');
 
 function taskState(task) {
   return {
@@ -26,6 +28,7 @@ Page(withSystemLayout({
   ...entries(billService),
   ...editor(billService),
   ...source(billService),
+  ...batch(billService),
   data: {
     id: '', task: null, reviewBills: [], selectedIds: [], total: '¥0.00',
     loading: true, loadFailed: false, processing: false, retryable: false, retrying: false, failedImage: false,
@@ -34,6 +37,7 @@ Page(withSystemLayout({
     duplicateCount: 0, skippedCount: 0, bookedCount: 0,
     remaining: 0, reviewTitle: '', allText: '选中可入账项', receipt: null, editor: null,
     dateRange: null, undoAvailable: false, imagePath: '', imageLoading: false, draftError: '',
+    batch: null, batchCount: 0, batchIssueCount: 0,
     rowPreview: null, rowNote: '', marker: '', issueCount: 0, onlyIssues: false, syncNotice: null
   },
 
@@ -62,6 +66,7 @@ Page(withSystemLayout({
 
   sameOwner() {
     if (!this.owner || this.owner === billService.currentActorId()) return true;
+    this.closeBatch();
     this.reviewLoadSeq += 1;
     this.releasePhoto();
     clearTimeout(this.timer);
@@ -89,6 +94,7 @@ Page(withSystemLayout({
 
   onHide() {
     this.active = false;
+    this.closeBatch();
     this.releasePhoto();
     clearTimeout(this.timer);
   },
@@ -173,6 +179,7 @@ Page(withSystemLayout({
   },
 
   retryLoad() {
+    this.closeBatch();
     clearTimeout(this.timer);
     this.releasePhoto();
     if (!this.data.id) {
@@ -218,7 +225,7 @@ Page(withSystemLayout({
   },
 
   setFilter(event) {
-    if (this.data.merging || this.data.editor || !this.sameOwner()) return;
+    if (this.data.merging || this.data.editor || this.data.batch || !this.sameOwner()) return;
     this.setData({ onlyIssues: event.currentTarget.dataset.filter === 'issues' });
     if (wx.pageScrollTo) wx.pageScrollTo({ scrollTop: 0, duration: 0 });
   },
@@ -235,6 +242,8 @@ Page(withSystemLayout({
       duplicateCount: remaining.filter(row => row.needsDecision).length,
       pendingCount: remaining.filter(row => row.pending).length,
       eligibleCount: remaining.filter(row => row.eligible).length,
+      batchCount: remaining.filter(row => editable(row, false)).length,
+      batchIssueCount: remaining.filter(row => editable(row, true)).length,
       mergeDisabled: !selected.length, allText: rows.some(row => row.eligible && !row.selected)
         ? '选中可入账项' : '取消全选'
     };
@@ -261,7 +270,7 @@ Page(withSystemLayout({
   },
 
   async merge() {
-    if (this.data.onlyIssues || !this.data.selectedIds.length || this.data.merging || this.data.editor || this.data.dateRange
+    if (this.data.onlyIssues || this.data.batch || !this.data.selectedIds.length || this.data.merging || this.data.editor || this.data.dateRange
       || this.data.receipt || !this.sameOwner()) return;
     const rows = this.data.reviewBills.map(row => row.selected ? review.withErrors(row) : row);
     this.setData({ reviewBills: rows });
@@ -303,6 +312,7 @@ Page(withSystemLayout({
 
   back() {
     if (this.data.merging) return;
+    if (this.data.batch) return this.closeBatch();
     if (this.data.imagePath) return this.closeImage();
     if (this.data.editor || this.data.dateRange) return this.closeEditor();
     if (this.data.receipt) return this.continueReview();

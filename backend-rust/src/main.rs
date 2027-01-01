@@ -17,7 +17,7 @@ use std::{net::SocketAddr, path::Path, sync::Arc};
 use tokio::{net::TcpListener, task::JoinSet};
 
 use config::{Kind, Role, Service};
-use ocr::storage::Storage;
+use ocr::{provider::Qwen, storage::Storage};
 
 struct Health {
     pool: PgPool,
@@ -72,8 +72,13 @@ async fn main() -> Result<(), &'static str> {
     // Validate every role and reserve every port before any request or job can run.
     let mut checks = vec![];
     let mut tasks = vec![];
+    // Share the existing worker client only in a live single-process deployment.
+    let assistant = cfg.services.iter().find_map(|service| match &service.role {
+        Role::Worker(client) if single && cfg.jobs_enabled => Some(client.clone()),
+        _ => None,
+    });
     for service in cfg.services {
-        let (check, task) = prepare(service, &cfg.root, single).await?;
+        let (check, task) = prepare(service, &cfg.root, single, assistant.clone()).await?;
         if cfg.jobs_enabled || matches!(task, Task::Http(..)) {
             tasks.push(task);
         }
@@ -102,7 +107,7 @@ async fn main() -> Result<(), &'static str> {
 enum Task {
     Http(TcpListener, Router),
     Maintenance(PgPool, Storage),
-    Worker(PgPool, Storage, ocr::provider::Qwen),
+    Worker(PgPool, Storage, Arc<Qwen>),
 }
 
 impl Task {
@@ -118,7 +123,7 @@ impl Task {
                 "maintenance stopped"
             }
             Self::Worker(pool, storage, provider) => {
-                ocr::worker::run(&pool, &storage, &provider).await;
+                ocr::worker::run(&pool, &storage, provider.as_ref()).await;
                 "worker stopped"
             }
         }
@@ -129,6 +134,7 @@ async fn prepare(
     service: Service,
     root: &Path,
     single: bool,
+    assistant: Option<Arc<Qwen>>,
 ) -> Result<(Health, Task), &'static str> {
     let kind = service.role.kind();
     let pool = db::connect(service.database, kind, single)
@@ -153,7 +159,7 @@ async fn prepare(
             TcpListener::bind(bind)
                 .await
                 .map_err(|_| "API bind failed")?,
-            http_v1::router(pool, exchange, storage),
+            http_v1::router(pool, exchange, storage, assistant),
         ),
         Role::Admin(bind, grant) => Task::Http(
             TcpListener::bind(bind)

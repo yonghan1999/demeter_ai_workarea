@@ -12,6 +12,7 @@ pub enum Subject {
     Anonymous(IpAddr),
     Upload(String, i64),
     Retry(String, i64),
+    Assist(String, i64),
     Account(String, i64),
 }
 
@@ -30,7 +31,7 @@ impl Limits {
 
     fn check_at(&self, subject: Subject, now: Instant) -> Result<()> {
         let cost = match subject {
-            Subject::Login(_) | Subject::Retry(..) => 6000,
+            Subject::Login(_) | Subject::Retry(..) | Subject::Assist(..) => 6000,
             Subject::Upload(..) => 3000,
             _ => 100,
         };

@@ -1,3 +1,4 @@
+pub mod assist;
 mod image;
 pub mod provider;
 pub mod review;

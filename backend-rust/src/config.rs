@@ -3,12 +3,13 @@ use sqlx::postgres::{PgConnectOptions, PgSslMode};
 use std::{
     env,
     net::{IpAddr, SocketAddr},
+    sync::Arc,
 };
 
 use crate::ocr::provider::Qwen;
 pub enum Role {
     Api(SocketAddr, Exchange),
-    Worker(Qwen),
+    Worker(Arc<Qwen>),
     Admin(SocketAddr, crate::admin::Grant),
     Maintenance,
 }
@@ -115,7 +116,7 @@ impl Config {
         let role = match role_name.as_str() {
             "admin" => admin(&get, bind, probe_key, development)?,
             "maintenance" => Role::Maintenance,
-            "worker" => Role::Worker(provider(&get, sandbox)?),
+            "worker" => Role::Worker(Arc::new(provider(&get, sandbox)?)),
             "api" | "single" => Role::Api(bind, exchange(&get, sandbox)?),
             _ => return Err("invalid DEMETER_ROLE"),
         };
@@ -146,7 +147,7 @@ impl Config {
             .ok_or("single requires DEMETER_JOBS_ENABLED=true or false")?;
         self.add(
             get("DEMETER_WORKER_DATABASE_URL").ok_or("missing DEMETER_WORKER_DATABASE_URL")?,
-            Role::Worker(provider(get, sandbox)?),
+            Role::Worker(Arc::new(provider(get, sandbox)?)),
             development,
         )?;
         self.add(

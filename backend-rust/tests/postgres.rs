@@ -39,6 +39,10 @@ fn options(name: &str, role: &str) -> PgConnectOptions {
 
 impl Server {
     async fn new() -> Self {
+        Self::start(None).await
+    }
+
+    async fn start(provider_port: Option<u16>) -> Self {
         let db = PgPoolOptions::new()
             .max_connections(4)
             .connect_with(options("DEMETER_TEST_OWNER", "sandbox_migrator"))
@@ -50,8 +54,24 @@ impl Server {
         let bind = api.local_addr().unwrap().to_string();
         let management = ops.local_addr().unwrap().to_string();
         drop((api, ops));
-        let child = Command::new(env!("CARGO_BIN_EXE_demeter"))
-            .env_clear()
+        let mut command = Command::new(env!("CARGO_BIN_EXE_demeter"));
+        command.env_clear();
+        if let Some(port) = provider_port {
+            command
+                .env("DEMETER_ROLE", "single")
+                .env("DEMETER_JOBS_ENABLED", "true")
+                .env("DEMETER_OCR_PROVIDER", "local")
+                .env("DEMETER_TEST_PORT", port.to_string())
+                .env(
+                    "DEMETER_WORKER_DATABASE_URL",
+                    env::var("DEMETER_TEST_WORKER").unwrap(),
+                )
+                .env(
+                    "DEMETER_MAINTENANCE_DATABASE_URL",
+                    env::var("DEMETER_TEST_MAINTENANCE").unwrap(),
+                );
+        }
+        let child = command
             .env("DEMETER_BIND", &bind)
             .env("DEMETER_MANAGEMENT", &management)
             .env(

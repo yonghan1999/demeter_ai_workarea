@@ -1,4 +1,8 @@
-use super::worker::Claim;
+use super::{
+    assist::{Input, Suggestion},
+    worker::Claim,
+};
+mod assist;
 mod parse;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
@@ -70,6 +74,7 @@ impl Failure {
 pub type Recognition = Result<Value, Failure>;
 pub trait HandwrittenBillOcrProvider {
     async fn recognize(&self, job: &Claim, bytes: &[u8], memory: String) -> Recognition;
+    async fn suggest(&self, input: &Input) -> Result<Suggestion, Failure>;
 }
 pub struct Qwen {
     client: reqwest::Client,
@@ -95,6 +100,10 @@ impl Qwen {
 }
 
 impl HandwrittenBillOcrProvider for Qwen {
+    async fn suggest(&self, input: &Input) -> Result<Suggestion, Failure> {
+        assist::suggest(self, input).await
+    }
+
     async fn recognize(&self, job: &Claim, bytes: &[u8], memory: String) -> Recognition {
         let image = format!(
             "data:{};base64,{}",
@@ -107,9 +116,19 @@ impl HandwrittenBillOcrProvider for Qwen {
             {"role":"user","content":[{"type":"text","text":format!("{}\n{memory}",include_str!("user.txt"))},
             {"type":"text","text":format!("客户补充说明（仅供视觉消歧参考）：\n{}",job.hint)},
             {"type":"image_url","image_url":{"url":image}}]}]});
+        let response = self
+            .complete(request, Duration::from_secs(600), 2 * 1024 * 1024)
+            .await?;
+        parse::response(response, &job.public_id)
+    }
+}
+
+impl Qwen {
+    async fn complete(&self, request: Value, timeout: Duration, limit: usize) -> Recognition {
         let mut res = self
             .client
             .post(&self.url)
+            .timeout(timeout)
             .bearer_auth(&self.key)
             .json(&request)
             .send()
@@ -120,12 +139,11 @@ impl HandwrittenBillOcrProvider for Qwen {
         }
         let mut body = Vec::new();
         while let Some(chunk) = res.chunk().await.map_err(|_| Failure::Retry)? {
-            if body.len() + chunk.len() > 2 * 1024 * 1024 {
+            if body.len() + chunk.len() > limit {
                 return Err(Failure::Invalid);
             }
             body.extend_from_slice(&chunk);
         }
-        let response: Value = serde_json::from_slice(&body).map_err(|_| Failure::Invalid)?;
-        parse::response(response, &job.public_id)
+        serde_json::from_slice(&body).map_err(|_| Failure::Invalid)
     }
 }

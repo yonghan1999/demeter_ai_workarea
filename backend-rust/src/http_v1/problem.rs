@@ -60,6 +60,7 @@ pub fn problem(error: Error, path: &str, id: &str) -> Response {
             format!("WeChat rejected the login code ({n})"),
         ),
         Wechat(code, detail) => (502, *code, detail.to_string()),
+        OcrAssist(code) => (503, *code, "OCR review assistance is unavailable".into()),
         NotFound(s) => (404, "RESOURCE_NOT_FOUND", s.clone()),
         Conflict(s) => (409, "RESOURCE_CONFLICT", s.to_string()),
         Contention => (

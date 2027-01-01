@@ -115,6 +115,91 @@ async fn next(rx: &mut Calls) -> (Value, oneshot::Sender<(StatusCode, Json<Value
         .unwrap()
         .unwrap()
 }
+#[tokio::test]
+#[ignore = "requires scripts/sandbox.sh test"]
+async fn assist_is_tenant_scoped_and_only_returns_suggestions() {
+    // The single process also starts maintenance. Keep the shared test cluster's job history intact.
+    let mut held = PgPool::connect_with(options("DEMETER_TEST_OWNER", "sandbox_migrator"))
+        .await
+        .unwrap()
+        .begin()
+        .await
+        .unwrap();
+    for job in ["cleanup", "reconcile"] {
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,73))")
+            .bind(job)
+            .execute(&mut *held)
+            .await
+            .unwrap();
+    }
+    let (tx, mut rx) = mpsc::channel(4);
+    let router = Router::new().route(
+        "/compatible-mode/v1/chat/completions",
+        post(move |Json(value): Json<Value>| {
+            let tx = tx.clone();
+            async move {
+                let content = match value["model"].as_str().unwrap() {
+                    "qwen3-vl-plus" => include_str!("../candidates.json"),
+                    "qwen3-asr-flash" => "起点和终点反了",
+                    "qwen-plus" => r#"{"steps":[{"action":{"op":"swap","field":"from","other":"to"}}]}"#,
+                    _ => panic!("unexpected model"),
+                };
+                tx.send(value).await.unwrap();
+                Json(json!({"id":"synthetic","choices":[{"finish_reason":"stop","message":{"content":content}}]}))
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let mock = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let app = Server::start(Some(port)).await;
+    let a = app.token("assist-a").await;
+    let b = app.token("assist-b").await;
+    let task = send(upload(&app, &a, "assist", "original-only", false), 202).await;
+    let id = task["id"].as_str().unwrap();
+    let before = wait_status(&app, &a, id, "succeeded").await;
+    assert_eq!(rx.recv().await.unwrap()["model"], "qwen3-vl-plus");
+    let url = format!("{}/ocr/tasks/{id}/assist", app.base);
+    let ask = |token: &str, body: Value| app.client.post(&url).bearer_auth(token).json(&body);
+    let instruction = json!({"kind":"text","text":"起点和终点反了"});
+    send(app.client.post(&url).json(&instruction), 401).await;
+    send(ask(&b, instruction.clone()), 404).await;
+    send(
+        ask(
+            &a,
+            json!({"kind":"voice","audio":"https://invalid.example"}),
+        ),
+        400,
+    )
+    .await;
+    assert!(rx.try_recv().is_err());
+    let plan = send(ask(&a, instruction), 200).await;
+    assert_eq!(plan["steps"][0]["action"]["op"], "swap");
+    let sent = rx.recv().await.unwrap();
+    assert_eq!(sent["messages"][1]["content"], "起点和终点反了");
+    assert!(!sent.to_string().contains("original-only"));
+    let mut bytes = vec![0; 1024];
+    bytes[..3].copy_from_slice(b"ID3");
+    let transcript = send(
+        ask(&a, json!({"kind":"voice","audio":STANDARD.encode(bytes)})),
+        200,
+    )
+    .await;
+    assert_eq!(transcript, json!({"text":"起点和终点反了"}));
+    let sent = rx.recv().await.unwrap();
+    assert!(
+        sent["messages"][0]["content"][0]["input_audio"]["data"]
+            .as_str()
+            .unwrap()
+            .starts_with("data:audio/mpeg;base64,")
+    );
+    assert_eq!(
+        send(app.get(&a, &format!("/ocr/tasks/{id}")), 200).await,
+        before
+    );
+    mock.abort();
+}
+
 async fn wait_status(app: &Server, token: &str, id: &str, status: &str) -> Value {
     timeout(Duration::from_secs(4), async {
         loop {

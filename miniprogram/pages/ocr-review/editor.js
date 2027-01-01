@@ -47,7 +47,7 @@ module.exports = bills => ({
   },
 
   openEditor(id) {
-    if (this.data.merging || !this.sameOwner()) return;
+    if (this.data.merging || this.data.batch || !this.sameOwner()) return;
     const row = this.data.reviewBills.find(item => item.id === id);
     if (!row || row.skipped) return;
     this.beforeEdit = this.data.reviewBills;
@@ -88,7 +88,7 @@ module.exports = bills => ({
   },
 
   undoChange() {
-    if (this.data.editor || this.data.merging || !this.sameOwner() || !this.undoStack.length) return;
+    if (this.data.editor || this.data.batch || this.data.merging || !this.sameOwner() || !this.undoStack.length) return;
     const before = this.undoStack.pop();
     this.setData({ undoAvailable: this.undoStack.length > 0 });
     this.applyReviewBills(before);
@@ -245,7 +245,7 @@ module.exports = bills => ({
   },
 
   openDates() {
-    if (this.data.onlyIssues || this.data.merging || !this.sameOwner()) return;
+    if (this.data.onlyIssues || this.data.batch || this.data.merging || !this.sameOwner()) return;
     const rows = this.data.reviewBills.filter(row => !row.skipped && !row.pending);
     if (!rows.length) return;
     const range = { start: rows[0].position, end: rows[rows.length - 1].position, date: '' };

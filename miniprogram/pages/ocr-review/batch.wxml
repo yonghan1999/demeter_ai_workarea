@@ -1,0 +1,67 @@
+<bottom-sheet wx:if="{{batch}}" visible="{{true}}" tall="{{true}}" title="批量纠错" subtitle="{{batch.scope}}"
+  safe-style="{{systemLayout.bottomSafeStyle}}" bind:close="closeBatch">
+  <view class="filters batch-tabs">
+    <button class="ui-button filter {{batch.ai ? '' : 'current'}}" data-mode="swap" disabled="{{!!batch.busy}}" bindtap="batchMode">整列对调</button>
+    <button class="ui-button filter batch-ai {{batch.ai ? 'current' : ''}}" data-mode="ai" disabled="{{!!batch.busy}}" bindtap="batchMode">AI 文字 / 语音</button>
+  </view>
+  <scroll-view scroll-y class="editor-scroll">
+    <view class="edit-content">
+      <block wx:if="{{!batch.ai}}">
+        <view class="spread batch-pair">
+          <picker range="{{batch.labels}}" value="{{batch.left}}" data-side="left" bindchange="pickColumn">
+            {{batch.labels[batch.left]}} <text>⌄</text>
+          </picker>
+          <text class="blue" aria-label="对调">⇄</text>
+          <picker range="{{batch.labels}}" value="{{batch.right}}" data-side="right" bindchange="pickColumn">
+            {{batch.labels[batch.right]}} <text>⌄</text>
+          </picker>
+        </view>
+        <view class="hint">点列名可换列。跳过已核对、补录和提交结果待确认的记录。</view>
+      </block>
+      <block wx:elif="{{!batch.preview.items}}">
+        <view class="batch-input">
+          <textarea fixed value="{{batch.text}}" maxlength="300" disabled="{{!!batch.busy}}" bindinput="batchText"
+            cursor-spacing="24" placeholder="例如，起点终点反了，再把第 2 到 5 笔的托运人陈玮改成陈伟" />
+          <view class="spread">
+            <button class="ui-button link {{batch.busy === 'recording' ? 'recording' : ''}}" bindtap="batchVoice"
+              disabled="{{batch.busy && batch.busy !== 'recording'}}">{{batch.busy === 'recording' ? '● 结束并转文字' : batch.busy === 'listening' ? '转文字中…' : batch.busy === 'starting' ? '正在打开麦克风…' : '语音输入'}}</button>
+            <text class="hint">{{batch.text.length}} / 300</text>
+          </view>
+        </view>
+        <view class="hint">可改始发地、目的地、托运人和车型或货物。语音最长 10 秒，结束后发给千问转文字。点预览只发送上面的文字。</view>
+      </block>
+      <view wx:if="{{batch.error || batch.preview.error}}" class="comparison existing">{{batch.error || batch.preview.error}}</view>
+      <block wx:if="{{batch.preview.items}}">
+        <view wx:if="{{batch.ai}}" class="comparison batch-summary">
+          <view wx:for="{{batch.preview.descriptions}}" wx:key="index">{{item}}</view>
+          <button class="ui-button link" bindtap="editInstruction">修改描述 ›</button>
+        </view>
+        <view class="spread batch-subhead">
+          <text>修改预览 · 已选 {{batch.preview.count}} 笔</text>
+          <button wx:if="{{batch.preview.available}}" class="ui-button link" bindtap="toggleBatch">{{batch.preview.available === batch.preview.count ? '取消全选' : '全选可改项'}}</button>
+        </view>
+        <button wx:for="{{batch.preview.items}}" wx:key="id" data-id="{{item.id}}" disabled="{{!!item.error}}"
+          class="ui-button batch-row" bindtap="toggleBatch" aria-role="checkbox" aria-checked="{{item.selected}}">
+          <view class="box {{item.selected ? 'checked' : ''}}">{{item.selected ? '✓' : ''}}</view>
+          <view class="batch-detail">
+            <view class="batch-number">第 {{item.position}} 笔 <text wx:if="{{item.edited}}" class="warn"> · 此前改过</text></view>
+            <view wx:for="{{item.changes}}" wx:for-item="diff" wx:key="key" class="batch-diff">
+              <text class="hint">{{diff.name}}</text>
+              <view>{{diff.before || '空'}} <text class="hint">→</text> <text class="blue">{{diff.after || '空'}}</text></view>
+            </view>
+            <view wx:if="{{item.error}}" class="warn">{{item.error}}，请单独核对</view>
+          </view>
+        </button>
+      </block>
+    </view>
+  </scroll-view>
+  <view class="edit-footer">
+    <button wx:if="{{batch.ai && !batch.preview.items}}" class="ui-button action" bindtap="describeBatch"
+      disabled="{{!batch.text || !!batch.busy}}">{{batch.busy === 'thinking' ? '正在生成预览…' : 'AI 预览修改'}}</button>
+    <block wx:else>
+      <view class="hint">只改草稿，修改后需核对。可在本页撤销。</view>
+      <button class="ui-button action batch-apply" disabled="{{!batch.preview.count}}" bindtap="applyBatch">应用到 {{batch.preview.count || 0}} 笔</button>
+    </block>
+    <button class="ui-button action grey" bindtap="closeBatch">{{batch.busy === 'recording' ? '取消录音并关闭' : '取消'}}</button>
+  </view>
+</bottom-sheet>

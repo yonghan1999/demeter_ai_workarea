@@ -88,7 +88,16 @@
     <view wx:if="{{paper.mismatch}}" class="notice">{{paper.written}}，与明细不一致。请检查是否错行或漏记。</view>
     <view wx:if="{{task.paymentUncertain}}" class="notice">旧版有收款结果待核实。请在账本中核对流水，本页不会补收。</view>
     <view wx:if="{{mergeNotice || draftError}}" class="notice">{{draftError || mergeNotice}}</view>
-    <block wx:if="{{!editor && !dateRange}}"><include src="./sync-notice.wxml" /></block>
+    <block wx:if="{{!editor && !dateRange && !batch}}"><include src="./sync-notice.wxml" /></block>
+    <view wx:if="{{(onlyIssues ? batchIssueCount : batchCount) || undoAvailable}}" class="spread batch-tools">
+      <button wx:if="{{onlyIssues ? batchIssueCount : batchCount}}" class="ui-button batch-open" disabled="{{merging}}" bindtap="openBatch">
+        <text class="batch-icon" aria-hidden="true">⇄</text>
+        <text>批量纠错</text>
+        <text wx:if="{{!undoAvailable}}" class="hint">整列对调 · 文字 · 语音</text>
+        <text aria-hidden="true">›</text>
+      </button>
+      <button wx:if="{{undoAvailable}}" class="ui-button link" disabled="{{merging}}" bindtap="undoChange">撤销上次修改</button>
+    </view>
     <view wx:if="{{onlyIssues && !issueCount}}" class="state">
       <view class="heading">需要核对的都处理好了</view>
       <view class="hint">回到全部账单，确认要入账的记录。</view>
@@ -168,5 +177,6 @@
       </view>
     </bottom-action-bar>
     <include src="./editor.wxml" />
+    <include src="./batch.wxml" />
   </block>
 </view>

@@ -1,4 +1,4 @@
-use super::{App, RouteId, input, output};
+use super::{App, RouteId, input, limit::Subject, output};
 use crate::{
     error::{Error, Result},
     identity::Actor,
@@ -149,6 +149,29 @@ pub async fn list(
         total,
         ocr::review::responses(&app.pool, &actor, &tasks, true, review).await?,
     ))
+}
+
+pub async fn assist(
+    State(app): State<App>,
+    Extension(actor): Extension<Actor>,
+    path: RouteId,
+    req: Request,
+) -> Result<Json<ocr::assist::Suggestion>> {
+    app.limits
+        .check(Subject::Assist(actor.user.tenant_id.clone(), actor.user.id))?;
+    let id = task_id(path, "assist")?;
+    let input = input::body(req).await?;
+    let _permit = app
+        .suggestions
+        .try_acquire()
+        .map_err(|_| Error::Limited(1))?;
+    let provider = app
+        .assistant
+        .as_deref()
+        .ok_or(Error::OcrAssist("OCR_ASSIST_UNAVAILABLE"))?;
+    ocr::assist::suggest(&app.pool, &actor, id, input, provider)
+        .await
+        .map(Json)
 }
 
 pub async fn retry(
